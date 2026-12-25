@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from backend.crypto.neurochain import (
     GENESIS_PREV_HASH,
     RoutingCandidate,
+    compute_consensus_root,
     compute_content_commit,
     compute_link_hash,
     compute_parallel_hash,
@@ -14,8 +15,10 @@ from backend.crypto.neurochain import (
     generate_keypair,
     route_candidates_by_slice,
     sign_commit,
+    sign_consensus_attestation,
     verify_chain_records,
     verify_commit_signature,
+    verify_consensus_attestation,
 )
 from backend.db.engine import init_db
 from backend.main import app
@@ -84,6 +87,69 @@ def test_neurochain_anti_grinding_and_verification():
     assert not tampered_report[0].is_valid
 
 
+def test_consensus_v2_attestations_and_tamper_detection():
+    """Проверяет многосторонний консенсус 3/3 (NM_LINK_V2) и обнаружение подмены аттестации."""
+    author = generate_keypair()
+    res_kp = generate_keypair()
+    aud_kp = generate_keypair()
+    wit_kp = generate_keypair()
+
+    eph_author = derive_ephemeral_hash(author.public_key_hex, "epoch-v5")
+    eph_par = derive_ephemeral_hash(res_kp.public_key_hex, "epoch-v5")
+
+    commit = compute_content_commit("Звено консенсуса", ["Правило"], "Заметка", eph_author)
+    par_hash = compute_parallel_hash("Параллельный отклик", eph_par, "pulse-v5")
+
+    def mk_att(kp, role, label, verdict="approve"):
+        sig = sign_consensus_attestation(kp.private_key_hex, commit, par_hash, role, verdict)
+        assert verify_consensus_attestation(kp.public_key_hex, sig, commit, par_hash, role, verdict)
+        return {
+            "side_role": role,
+            "side_label": label,
+            "signer_ephemeral": derive_ephemeral_hash(kp.public_key_hex, "epoch-v5")[:16],
+            "signer_public_key": kp.public_key_hex,
+            "verdict": verdict,
+            "signature_hex": sig,
+        }
+
+    atts = [
+        mk_att(res_kp, "resonator", "Резонатор"),
+        mk_att(aud_kp, "auditor", "Аудитор"),
+        mk_att(wit_kp, "human_witness", "Живой Свидетель"),
+    ]
+    c_root = compute_consensus_root(atts)
+    v2_hash = compute_link_hash(GENESIS_PREV_HASH, commit, par_hash, 0, consensus_root=c_root)
+    v1_hash = compute_link_hash(GENESIS_PREV_HASH, commit, par_hash, 0)
+    assert v2_hash != v1_hash
+
+    author_sig = sign_commit(author.private_key_hex, commit, GENESIS_PREV_HASH, 0)
+    rec = {
+        "step_index": 0,
+        "content": "Звено консенсуса",
+        "logic_laws": ["Правило"],
+        "relay_note": "Заметка",
+        "ephemeral_hash": eph_author,
+        "public_key_hex": author.public_key_hex,
+        "signature_hex": author_sig,
+        "prev_hash": GENESIS_PREV_HASH,
+        "content_commit": commit,
+        "parallel_hash": par_hash,
+        "link_hash": v2_hash,
+        "consensus_status": "finalized",
+        "consensus_attestations": atts,
+        "consensus_root": c_root,
+    }
+    report = verify_chain_records([rec])
+    assert report[0].is_valid is True
+    assert report[0].consensus_valid is True
+
+    # Подменяем вердикт одной стороны — проверка консенсуса должна упасть
+    bad_atts = [dict(atts[0]), dict(atts[1]), dict(atts[2], verdict="dispute")]
+    bad_report = verify_chain_records([dict(rec, consensus_attestations=bad_atts)])
+    assert bad_report[0].consensus_valid is False
+    assert bad_report[0].is_valid is False
+
+
 def test_xor_slice_routing_determinism_and_independence():
     """Проверяет детерминированность и независимость 4 битовых срезов XOR-роутинга."""
     kp_list = [generate_keypair() for _ in range(6)]
@@ -113,11 +179,14 @@ def test_xor_slice_routing_determinism_and_independence():
 
 
 @pytest.mark.asyncio
-async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
-    """Сквозной тест v0.4 на PostgreSQL + pgvector: 4 узла, граф-рёбра, фильтры персонажей, условия входа, тактические ходы, backlinks, RAG-фон, мини-игра и Tamper Lab."""
+async def test_v05_consensus_arena_and_pgvector_world():
+    """Сквозной тест v0.5 на PostgreSQL + pgvector: консенсус 2/3 -> спор/одобрение 3/3, Синапс-Арена, вход по ключу, backlinks, RAG-фон и Tamper Lab."""
     await init_db()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        health = (await client.get("/api/health")).json()
+        assert health["version"] == "0.5.0"
+
         world_res = await client.get("/api/world")
         assert world_res.status_code == 200
         world = world_res.json()
@@ -125,6 +194,40 @@ async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
         assert len(world["graph_edges"]) >= 3
         filter_ids = [f["id"] for f in world["filter_characters"]]
         assert "all" in filter_ids and "open" in filter_ids and world["player"]["id"] in filter_ids
+
+        # 0. Узел 3 («Компас забытого обещания»): звено #1 должно ждать консенсуса 3-й стороны (2/3)
+        compass = next(c for c in world["chains"] if "Компас" in c["title"])
+        comp_detail = (await client.get(f"/api/chains/{compass['id']}")).json()
+        pending_link = next(l for l in comp_detail["links"] if l["step_index"] == 1)
+        assert pending_link["consensus_status"] == "pending_consensus"
+        assert pending_link["consensus_signed_count"] == 2
+
+        # Оспариваем саботаж ИИ до финализации -> должно заблокировать и поднять Целостность +15%
+        coh_before_dispute = comp_detail["coherence_score"]
+        dispute_res = await client.post(
+            f"/api/chains/{compass['id']}/links/1/consensus",
+            json={"verdict": "dispute", "note": "Обесценивание живого символа"},
+        )
+        assert dispute_res.status_code == 200
+        disp_data = dispute_res.json()
+        assert disp_data["status"] == "disputed"
+        disp_link = next(l for l in disp_data["chain"]["links"] if l["step_index"] == 1)
+        assert disp_link["is_repaired"] is True
+        assert disp_data["chain"]["coherence_score"] >= coh_before_dispute
+
+        # Продвигаем сеть -> новое звено бота должно прийти в pending_consensus (2/3), затем одобряем 3/3!
+        adv_comp = (await client.post(f"/api/chains/{compass['id']}/advance")).json()
+        new_pending = next((l for l in adv_comp["links"] if l["consensus_status"] == "pending_consensus"), None)
+        assert new_pending is not None
+        approve_res = await client.post(
+            f"/api/chains/{compass['id']}/links/{new_pending['step_index']}/consensus",
+            json={"verdict": "approve"},
+        )
+        assert approve_res.status_code == 200
+        assert approve_res.json()["status"] == "finalized"
+        comp_verify = (await client.get(f"/api/chains/{compass['id']}/verify")).json()
+        assert comp_verify["all_valid"] is True
+        assert comp_verify["pending_count"] == 0
 
         # 1. Проверяем backlinks у корневого узла («Фонарщик...»)
         lamp = next(c for c in world["chains"] if "Фонарщик" in c["title"])
@@ -141,7 +244,6 @@ async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
         assert entry_data["challenge"] is not None
         assert "correct_index" not in entry_data["challenge"]
 
-        # Определяем правильный и неправильный индексы (без утечки в API)
         from backend.db.engine import AsyncSessionLocal
         from backend.services.game_service import get_chain_detail
 
@@ -165,7 +267,7 @@ async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
         assert joined_chain["joined_by_player"] is True
         assert len(joined_chain["tactical_moves"]) == 3
 
-        # 3. Делаем тактический ход (move_type="logic") -> проверяем бонус Целостности и сцепку
+        # 3. Тактический ход + починка искажения + verify + tamper-test
         coh_before = joined_chain["coherence_score"]
         step_res = await client.post(
             f"/api/chains/{train['id']}/links",
@@ -178,7 +280,6 @@ async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
         assert step_res.status_code == 200
         assert step_res.json()["coherence_score"] >= coh_before
 
-        # 4. Починка скрытой галлюцинации в Синапсе-02 («Поезд...») + Tamper Lab + Verify
         repair_res = await client.post(
             f"/api/chains/{train['id']}/links/1/repair",
             json={"claimed_type": "hallucination", "repair_note": "Нарушен закон оплаты."},
@@ -194,7 +295,7 @@ async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
         assert tamper_res.status_code == 200
         assert tamper_res.json()["broken_blocks_count"] >= 4
 
-        # 5. Фоновый такт ботов создаёт новую RAG-ветвь с условием входа!
+        # 4. Фоновый такт ботов создаёт новую RAG-ветвь с условием входа
         pulse_res = await client.post("/api/background/pulse")
         assert pulse_res.status_code == 200
         pdata = pulse_res.json()
@@ -204,7 +305,7 @@ async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
         assert bg_detail["entry_condition_type"] in ("law_check", "synapse_key")
         assert bg_detail["entry_challenge"] is not None
 
-        # 6. «Вкус Настоящего», Подпитка энергией и Мини-игра «Контур Синапса»
+        # 5. «Вкус Настоящего», Подпитка энергией и Мини-игра
         draw = (await client.get("/api/presence/draw")).json()
         pres = await client.post(
             "/api/presence/complete", json={"challenge_id": draw["id"], "personal_note": "луч на столе"}
@@ -228,3 +329,15 @@ async def test_v04_obsidian_graph_entry_gate_moves_and_pgvector():
                 solved = True
                 break
         assert solved is True
+
+        # 6. «Синапс-Арена»: запись победы начисляет реальные Импульсы, Резонанс и Репутацию
+        w_before = (await client.get("/api/world")).json()["player"]
+        arena_res = await client.post(
+            "/api/arena/complete",
+            json={"won": True, "tasks_done": 5, "saboteurs_caught": 2, "coherence_left": 88.0},
+        )
+        assert arena_res.status_code == 200
+        a_data = arena_res.json()
+        assert a_data["player"]["impulse_balance"] > w_before["impulse_balance"]
+        assert a_data["player"]["resonance_score"] > w_before["resonance_score"]
+        assert a_data["player"]["reputation"]["guardian"] > w_before["reputation"]["guardian"]

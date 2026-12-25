@@ -182,6 +182,13 @@ class ChainLink(Base):
     signature_hex: Mapped[str] = mapped_column(String(128), nullable=False)
     routing_audit: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
+    # Многосторонний консенсус финализации блока (3 независимые стороны)
+    consensus_status: Mapped[str] = mapped_column(String(24), default="finalized", nullable=False)
+    consensus_attestations: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    consensus_root: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+
     bot_scratchpad: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     embedding: Mapped[list[float] | None] = mapped_column(

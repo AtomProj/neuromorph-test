@@ -4,7 +4,7 @@ import asyncio
 import random
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -26,6 +26,7 @@ from backend.db.models import BotTactic, ChainLink, Participant, StoryChain
 from backend.services.game_service import (
     advance_single_network_step,
     attempt_join_chain,
+    attest_pending_link,
     boost_chain_energy,
     build_quick_prompts_for_chain,
     complete_presence_challenge,
@@ -33,6 +34,7 @@ from backend.services.game_service import (
     ensure_bootstrap_world,
     get_chain_detail,
     get_chain_minigame,
+    record_arena_result,
     repair_link_distortion,
     run_background_bot_pulse,
     set_player_role,
@@ -50,6 +52,7 @@ from backend.services.rag_curator import (
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend_dist"
 
 # Состояние автономного фонового пульса живой нейросети
 background_state: dict[str, Any] = {
@@ -93,11 +96,13 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="NeuroMorph API",
-    description="Живая органическая нейросеть: Obsidian-граф, условия входа, NeuroChain, pgvector RAG",
-    version="0.4.0",
+    description="Живая органическая нейросеть: Obsidian-граф, консенсус 3/3, Синапс-Арена, NeuroChain, pgvector RAG",
+    version="0.5.0",
     lifespan=lifespan,
 )
 
+if (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
@@ -111,6 +116,18 @@ class SetRoleRequest(BaseModel):
 
 class JoinChainRequest(BaseModel):
     answer_index: int | None = None
+
+
+class ConsensusAttestRequest(BaseModel):
+    verdict: Literal["approve", "dispute"]
+    note: str = Field(default="", max_length=300)
+
+
+class ArenaCompleteRequest(BaseModel):
+    won: bool
+    tasks_done: int = Field(default=0, ge=0)
+    saboteurs_caught: int = Field(default=0, ge=0)
+    coherence_left: float = Field(default=100.0, ge=0, le=100)
 
 
 class CreateSparkRequest(BaseModel):
@@ -186,6 +203,20 @@ def serialize_link(link: ChainLink, revealed: bool, primary_player_id: str) -> d
         "parallel_role": link.parallel_role,
         "parallel_ephemeral_hash": link.parallel_ephemeral_hash,
         "parallel_content": link.parallel_content,
+        "consensus_status": getattr(link, "consensus_status", "finalized"),
+        "consensus_root": getattr(link, "consensus_root", "") or "",
+        "consensus_required": 3,
+        "consensus_signed_count": len(getattr(link, "consensus_attestations", None) or []),
+        "consensus_attestations": [
+            {
+                "side_role": a.get("side_role", ""),
+                "side_label": a.get("side_label", ""),
+                "signer_ephemeral": a.get("signer_ephemeral", ""),
+                "verdict": a.get("verdict", "approve"),
+                "signature_hex": a.get("signature_hex", ""),
+            }
+            for a in (getattr(link, "consensus_attestations", None) or [])
+        ],
         "crypto": {
             "prev_hash": link.prev_hash,
             "content_commit": link.content_commit,
@@ -324,6 +355,9 @@ def serialize_chain(
 
 @app.get("/", include_in_schema=False)
 async def serve_index():
+    dist_index = FRONTEND_DIST / "index.html"
+    if dist_index.exists():
+        return FileResponse(str(dist_index))
     index_path = FRONTEND_DIR / "index.html"
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Frontend not found")
@@ -335,7 +369,7 @@ async def health_check():
     return {
         "status": "alive",
         "app": settings.app_name,
-        "version": "0.4.0",
+        "version": "0.5.0",
         "llm_mode": settings.llm_mode,
         "epoch_id": settings.epoch_id,
     }
@@ -802,6 +836,48 @@ async def api_verify_chain(chain_id: str, db: AsyncSession = Depends(get_db)):
         return await verify_chain_integrity(db, chain_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+
+
+@app.post("/api/chains/{chain_id}/links/{step_index}/consensus")
+async def api_consensus_attest(
+    chain_id: str,
+    step_index: int,
+    payload: ConsensusAttestRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    player = await ensure_bootstrap_world(db)
+    try:
+        res = await attest_pending_link(
+            db,
+            chain_id=chain_id,
+            step_index=step_index,
+            verdict=payload.verdict,
+            note=payload.note,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return {
+        "status": res["status"],
+        "message": res["message"],
+        "chain": serialize_chain(res["chain"], player, include_links=True, all_chains=all_chains),
+    }
+
+
+@app.post("/api/arena/complete")
+async def api_arena_complete(
+    payload: ArenaCompleteRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    return await record_arena_result(
+        db,
+        won=payload.won,
+        tasks_done=payload.tasks_done,
+        saboteurs_caught=payload.saboteurs_caught,
+        coherence_left=payload.coherence_left,
+    )
 
 
 @app.get("/api/chains/{chain_id}/tamper-test")

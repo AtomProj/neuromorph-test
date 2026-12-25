@@ -5,6 +5,10 @@ __pycache__/
 .venv/
 .pytest_cache/
 
+# Node / React build
+frontend_react/node_modules/
+frontend_dist/
+
 # Environment & secrets
 .env
 

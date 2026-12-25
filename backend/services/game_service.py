@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 import secrets
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -20,15 +21,18 @@ from backend.config import settings
 from backend.crypto.neurochain import (
     GENESIS_PREV_HASH,
     RoutingCandidate,
+    compute_consensus_root,
     compute_content_commit,
     compute_link_hash,
     compute_parallel_hash,
+    compute_pending_link_hash,
     compute_vote_commit,
     derive_ephemeral_hash,
     extract_hash_slices,
     generate_keypair,
     route_candidates_by_slice,
     sign_commit,
+    sign_consensus_attestation,
     verify_chain_records,
 )
 from backend.db.engine import is_postgres_url
@@ -442,7 +446,7 @@ async def ensure_bootstrap_world(db: AsyncSession) -> Participant:
         ),
     ]
     used_comp: set[str] = set()
-    for auth, role, content, laws, note, dist_t, dist_c, scratch in compass_seed:
+    for idx, (auth, role, content, laws, note, dist_t, dist_c, scratch) in enumerate(compass_seed):
         used_comp.add(auth.id)
         await _append_link_with_routing(
             db,
@@ -457,6 +461,7 @@ async def ensure_bootstrap_world(db: AsyncSession) -> Participant:
             bot_scratchpad=scratch,
             distortion_type=dist_t,
             distortion_clue=dist_c,
+            require_human_consensus=(idx == 1),
         )
     compass_chain.coherence_score = 81.0
     evaluate_chain_with_curator(compass_chain)
@@ -574,6 +579,32 @@ async def _record_detected_tricks(db: AsyncSession, text: str) -> list[str]:
     return recorded
 
 
+def _build_attestation(
+    signer: Participant,
+    content_commit: str,
+    parallel_hash: str,
+    side_role: str,
+    side_label: str,
+    verdict: str = "approve",
+) -> dict[str, Any]:
+    sig = sign_consensus_attestation(
+        private_key_hex=signer.private_key_hex,
+        content_commit=content_commit,
+        parallel_hash=parallel_hash,
+        side_role=side_role,
+        verdict=verdict,
+    )
+    return {
+        "side_role": side_role,
+        "side_label": side_label,
+        "signer_ephemeral": signer.ephemeral_hash[:16],
+        "signer_public_key": signer.public_key_hex,
+        "verdict": verdict,
+        "signature_hex": sig,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 async def _append_link_with_routing(
     db: AsyncSession,
     *,
@@ -589,10 +620,14 @@ async def _append_link_with_routing(
     custom_parallel_content: str | None = None,
     distortion_type: str = "none",
     distortion_clue: str = "",
+    require_human_consensus: bool = False,
 ) -> tuple[ChainLink, Participant | None]:
     existing_links = sorted(chain.links, key=lambda l: l.step_index)
     step_index = len(existing_links)
-    prev_hash = existing_links[-1].link_hash if existing_links else GENESIS_PREV_HASH
+    finalized_links = [
+        l for l in existing_links if getattr(l, "consensus_status", "finalized") == "finalized"
+    ]
+    prev_hash = finalized_links[-1].link_hash if finalized_links else GENESIS_PREV_HASH
 
     content_commit = compute_content_commit(
         content=content,
@@ -629,8 +664,69 @@ async def _append_link_with_routing(
 
     world_pulse_seed = f"{chain.id}:{step_index}:{len(participants_pool)}"
     parallel_hash = compute_parallel_hash(par_content, par_author.ephemeral_hash, world_pulse_seed)
-    link_hash = compute_link_hash(prev_hash, content_commit, parallel_hash, step_index)
     signature_hex = sign_commit(author.private_key_hex, content_commit, prev_hash, step_index)
+
+    # Многосторонний консенсус (3 независимые стороны != автор)
+    att_resonator = _build_attestation(
+        par_author, content_commit, parallel_hash, "resonator", "Резонатор", "approve"
+    )
+    auditor_candidates = [
+        RoutingCandidate(p.id, p.ephemeral_hash, p.is_human)
+        for p in participants_pool
+        if p.id not in (author.id, par_author.id)
+    ]
+    aud_decisions = route_candidates_by_slice(
+        compute_pending_link_hash(content_commit, parallel_hash, step_index),
+        "witness_quorum",
+        auditor_candidates,
+    )
+    auditor = (
+        next((p for p in participants_pool if p.id == aud_decisions[0].participant_id), par_author)
+        if aud_decisions
+        else par_author
+    )
+    att_auditor = _build_attestation(
+        auditor, content_commit, parallel_hash, "auditor", "Аудитор", "approve"
+    )
+
+    if require_human_consensus:
+        attestations = [att_resonator, att_auditor]
+        consensus_status = "pending_consensus"
+        consensus_root = ""
+        link_hash = compute_pending_link_hash(content_commit, parallel_hash, step_index)
+    else:
+        witness_pool = [
+            p for p in participants_pool if p.id not in (author.id, par_author.id, auditor.id)
+        ]
+        human_witnesses = [p for p in witness_pool if p.is_human]
+        if human_witnesses:
+            witness = human_witnesses[0]
+        elif witness_pool:
+            w_dec = route_candidates_by_slice(
+                compute_pending_link_hash(content_commit, parallel_hash, step_index),
+                "world_synapse",
+                [RoutingCandidate(p.id, p.ephemeral_hash, p.is_human) for p in witness_pool],
+            )
+            witness = next(
+                (p for p in witness_pool if p.id == w_dec[0].participant_id), witness_pool[0]
+            )
+        else:
+            witness = par_author
+
+        att_witness = _build_attestation(
+            witness,
+            content_commit,
+            parallel_hash,
+            "human_witness",
+            "Живой Свидетель" if witness.is_human else "Свидетель",
+            "approve",
+        )
+        attestations = [att_resonator, att_auditor, att_witness]
+        consensus_status = "finalized"
+        consensus_root = compute_consensus_root(attestations)
+        link_hash = compute_link_hash(
+            prev_hash, content_commit, parallel_hash, step_index, consensus_root=consensus_root
+        )
 
     next_pool = [
         RoutingCandidate(p.id, p.ephemeral_hash, p.is_human)
@@ -699,6 +795,9 @@ async def _append_link_with_routing(
         link_hash=link_hash,
         signature_hex=signature_hex,
         routing_audit=routing_audit,
+        consensus_status=consensus_status,
+        consensus_attestations=attestations,
+        consensus_root=consensus_root,
         bot_scratchpad=bot_scratchpad,
         embedding=compute_text_embedding(content),
     )
@@ -1329,6 +1428,16 @@ async def _advance_network_turns(
             dist_type = res.distortion_type
             dist_clue = res.distortion_clue
 
+        has_pending = any(
+            getattr(l, "consensus_status", "finalized") == "pending_consensus" for l in chain.links
+        )
+        need_human_sign = (
+            (not next_p.is_human)
+            and chain.status == "active"
+            and bool(chain.joined_by_player)
+            and not has_pending
+        )
+
         _, next_p = await _append_link_with_routing(
             db,
             chain=chain,
@@ -1342,6 +1451,7 @@ async def _advance_network_turns(
             bot_scratchpad=scratchpad,
             distortion_type=dist_type,
             distortion_clue=dist_clue,
+            require_human_consensus=need_human_sign,
         )
 
     if len(chain.links) >= chain.target_length:
@@ -1466,6 +1576,150 @@ async def get_chain_detail(db: AsyncSession, chain_id: str) -> StoryChain:
     return chain
 
 
+async def attest_pending_link(
+    db: AsyncSession,
+    *,
+    chain_id: str,
+    step_index: int,
+    verdict: str,
+    note: str = "",
+) -> dict[str, Any]:
+    """Подпись 3-й независимой стороны («Живой Свидетель») для финализации или оспаривания блока."""
+    player = await ensure_bootstrap_world(db)
+    chain = await get_chain_detail(db, chain_id)
+    links = sorted(chain.links, key=lambda l: l.step_index)
+    link = next((l for l in links if l.step_index == step_index), None)
+    if not link:
+        raise KeyError("Звено не найдено")
+    if link.consensus_status != "pending_consensus":
+        raise ValueError("Этот блок уже прошёл консенсус.")
+    if verdict not in ("approve", "dispute"):
+        raise ValueError("Некорректный вердикт консенсуса.")
+
+    att3 = _build_attestation(
+        player,
+        link.content_commit,
+        link.parallel_hash,
+        "human_witness",
+        "Живой Свидетель",
+        verdict,
+    )
+    # Переназначаем список, чтобы SQLAlchemy гарантированно сохранил JSON-поле
+    attestations = list(link.consensus_attestations or []) + [att3]
+    link.consensus_attestations = attestations
+    consensus_root = compute_consensus_root(attestations)
+    link.consensus_root = consensus_root
+
+    if verdict == "approve":
+        prev_finalized = [
+            l
+            for l in links
+            if l.step_index < link.step_index and l.consensus_status == "finalized"
+        ]
+        expected_prev = prev_finalized[-1].link_hash if prev_finalized else GENESIS_PREV_HASH
+        # Подпись автора привязана к исходному prev_hash блока, поэтому проверяем совпадение
+        if link.prev_hash != expected_prev:
+            raise ValueError(
+                "Предыдущий финализированный блок изменился до подписания; требуется повторная привязка."
+            )
+        link.link_hash = compute_link_hash(
+            link.prev_hash,
+            link.content_commit,
+            link.parallel_hash,
+            link.step_index,
+            consensus_root=consensus_root,
+        )
+        audit = dict(link.routing_audit or {})
+        audit["slices"] = extract_hash_slices(link.link_hash)
+        link.routing_audit = audit
+        link.consensus_status = "finalized"
+
+        player.impulse_balance = round(player.impulse_balance + 1.0, 2)
+        player.rep_guardian = round(player.rep_guardian + 0.4, 2)
+        msg = f"Блок #{link.step_index} запечатан консенсусом 3/3! (+1.0 ⚡, +0.4 Хранитель)"
+
+        finalized_count = sum(1 for l in links if l.consensus_status == "finalized")
+        if finalized_count >= chain.target_length and chain.status == "active":
+            chain.status = "voting"
+    else:
+        link.consensus_status = "disputed"
+        if link.distortion_type in ("hallucination", "discord"):
+            link.is_repaired = True
+            link.repair_note = note.strip() or "Отклонён на консенсусе 3-й стороной до фиксации в блокчейне."
+            chain.coherence_score = min(100.0, round(chain.coherence_score + 15.0, 1))
+            chain.energy_field = min(100.0, round(chain.energy_field + 6.0, 1))
+            player.impulse_balance = round(player.impulse_balance + 2.0, 2)
+            player.rep_guardian = round(player.rep_guardian + 0.7, 2)
+            msg = (
+                f"Саботаж ИИ заблокирован до финализации! ({link.distortion_clue}) "
+                "+15% Целостности, +2.0 ⚡, +0.7 Хранитель"
+            )
+        else:
+            msg = f"Блок #{link.step_index} оспорен и вынесен за пределы финализированной цепи."
+
+    evaluate_chain_with_curator(chain)
+    await db.commit()
+    return {
+        "status": link.consensus_status,
+        "message": msg,
+        "chain": await get_chain_detail(db, chain.id),
+    }
+
+
+async def record_arena_result(
+    db: AsyncSession,
+    *,
+    won: bool,
+    tasks_done: int,
+    saboteurs_caught: int,
+    coherence_left: float,
+) -> dict[str, Any]:
+    """Сохраняет итог партии «Синапс-Арены» в PostgreSQL и начисляет реальные награды игроку."""
+    player = await ensure_bootstrap_world(db)
+    if won:
+        imp = 4.0 + min(2.0, saboteurs_caught * 0.5)
+        res_gain = 15.0 + min(10.0, tasks_done * 2.0)
+        g_gain = 0.8
+        a_gain = 0.6
+        c_gain = 0.4
+        msg = f"Победа в Синапс-Арене! +{imp:.1f} ⚡, +{res_gain:.0f} ✦ Резонанса"
+    else:
+        imp = 1.0
+        res_gain = 3.0
+        g_gain = 0.2
+        a_gain = 0.2
+        c_gain = 0.1
+        msg = f"Партия завершена. За участие: +{imp:.1f} ⚡, +{res_gain:.0f} ✦"
+
+    player.impulse_balance = round(player.impulse_balance + imp, 2)
+    player.resonance_score = round(player.resonance_score + res_gain, 2)
+    player.rep_guardian = round(player.rep_guardian + g_gain, 2)
+    player.rep_architect = round(player.rep_architect + a_gain, 2)
+    player.rep_catalyst = round(player.rep_catalyst + c_gain, 2)
+    await db.commit()
+
+    return {
+        "message": msg,
+        "rewards": {
+            "impulse": imp,
+            "resonance": res_gain,
+            "guardian": g_gain,
+            "architect": a_gain,
+            "catalyst": c_gain,
+        },
+        "player": {
+            "impulse_balance": player.impulse_balance,
+            "resonance_score": player.resonance_score,
+            "reputation": {
+                "architect": player.rep_architect,
+                "visionary": player.rep_visionary,
+                "catalyst": player.rep_catalyst,
+                "guardian": player.rep_guardian,
+            },
+        },
+    }
+
+
 async def verify_chain_integrity(db: AsyncSession, chain_id: str) -> dict[str, Any]:
     chain = await get_chain_detail(db, chain_id)
     records = [
@@ -1481,6 +1735,9 @@ async def verify_chain_integrity(db: AsyncSession, chain_id: str) -> dict[str, A
             "content_commit": l.content_commit,
             "parallel_hash": l.parallel_hash,
             "link_hash": l.link_hash,
+            "consensus_status": l.consensus_status,
+            "consensus_attestations": l.consensus_attestations or [],
+            "consensus_root": l.consensus_root or "",
         }
         for l in sorted(chain.links, key=lambda x: x.step_index)
     ]
@@ -1489,6 +1746,8 @@ async def verify_chain_integrity(db: AsyncSession, chain_id: str) -> dict[str, A
         "chain_id": chain.id,
         "all_valid": all(i.is_valid for i in items) and len(items) > 0,
         "links_checked": len(items),
+        "finalized_count": sum(1 for i in items if i.consensus_status == "finalized"),
+        "pending_count": sum(1 for i in items if i.consensus_status == "pending_consensus"),
         "details": [
             {
                 "step_index": i.step_index,
@@ -1497,6 +1756,8 @@ async def verify_chain_integrity(db: AsyncSession, chain_id: str) -> dict[str, A
                 "signature_valid": i.signature_valid,
                 "chain_hash_valid": i.chain_hash_valid,
                 "prev_link_continuous": i.prev_link_continuous,
+                "consensus_valid": i.consensus_valid,
+                "consensus_status": i.consensus_status,
                 "is_valid": i.is_valid,
             }
             for i in items
@@ -1508,22 +1769,28 @@ async def simulate_tamper_test(
     db: AsyncSession, chain_id: str, tamper_step_index: int = 0
 ) -> dict[str, Any]:
     chain = await get_chain_detail(db, chain_id)
-    links = sorted(chain.links, key=lambda x: x.step_index)
+    links = sorted(
+        [l for l in chain.links if l.consensus_status == "finalized"],
+        key=lambda x: x.step_index,
+    )
     if not links:
-        raise ValueError("В цепочке нет звеньев")
-    target_idx = max(0, min(len(links) - 1, tamper_step_index))
+        raise ValueError("В цепочке нет финализированных звеньев")
+    target_idx = links[0].step_index if all(l.step_index != tamper_step_index for l in links) else tamper_step_index
 
     steps_report = []
     running_prev = GENESIS_PREV_HASH
     broken = False
 
     for l in links:
+        c_root = l.consensus_root or ""
         if l.step_index == target_idx:
             tampered_content = l.content + " [ПОДМЕНА]"
             new_commit = compute_content_commit(
                 tampered_content, l.logic_laws or [], l.relay_note or "", l.author_ephemeral_hash
             )
-            new_link_hash = compute_link_hash(running_prev, new_commit, l.parallel_hash, l.step_index)
+            new_link_hash = compute_link_hash(
+                running_prev, new_commit, l.parallel_hash, l.step_index, consensus_root=c_root
+            )
             broken = True
             steps_report.append(
                 {
@@ -1532,12 +1799,14 @@ async def simulate_tamper_test(
                     "status": "tampered",
                     "original_hash": l.link_hash[:16],
                     "recomputed_hash": new_link_hash[:16],
-                    "reason": "Изменён текст → сломан ContentCommit и подпись Ed25519 → новый LinkHash не совпадает!",
+                    "reason": "Изменён текст → сломан Commit, Ed25519 и консенсус 3/3!",
                 }
             )
             running_prev = new_link_hash
         elif broken:
-            new_link_hash = compute_link_hash(running_prev, l.content_commit, l.parallel_hash, l.step_index)
+            new_link_hash = compute_link_hash(
+                running_prev, l.content_commit, l.parallel_hash, l.step_index, consensus_root=c_root
+            )
             steps_report.append(
                 {
                     "step_index": l.step_index,
@@ -1545,7 +1814,7 @@ async def simulate_tamper_test(
                     "status": "cascade_broken",
                     "original_hash": l.link_hash[:16],
                     "recomputed_hash": new_link_hash[:16],
-                    "reason": "Каскадный разрыв: входящий PrevHash изменился, хотя этот блок никто не трогал!",
+                    "reason": "Каскадный разрыв: входящий PrevHash изменился!",
                 }
             )
             running_prev = new_link_hash
@@ -1557,7 +1826,7 @@ async def simulate_tamper_test(
                     "status": "intact",
                     "original_hash": l.link_hash[:16],
                     "recomputed_hash": l.link_hash[:16],
-                    "reason": "До точки вмешательства целостность не нарушена.",
+                    "reason": "Целостность сохранена.",
                 }
             )
             running_prev = l.link_hash
