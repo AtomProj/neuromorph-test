@@ -1,0 +1,21 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: neuromorph_pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: neuromorph
+      POSTGRES_PASSWORD: neuromorph_dev_password
+      POSTGRES_DB: neuromorph
+    ports:
+      - "5432:5432"
+    volumes:
+      - neuromorph_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neuromorph -d neuromorph"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  neuromorph_pgdata:

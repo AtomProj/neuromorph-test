@@ -1,0 +1,818 @@
+from __future__ import annotations
+
+import asyncio
+import random
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from backend.agents.archetypes import (
+    BOT_ARCHETYPES,
+    HUMAN_ROLES,
+    INTERACTIVE_STARTERS,
+    STORY_FORMATS,
+)
+from backend.config import settings
+from backend.db.engine import AsyncSessionLocal, get_db, init_db
+from backend.db.models import BotTactic, ChainLink, Participant, StoryChain
+from backend.services.game_service import (
+    advance_single_network_step,
+    attempt_join_chain,
+    boost_chain_energy,
+    build_quick_prompts_for_chain,
+    complete_presence_challenge,
+    create_spark_chain,
+    ensure_bootstrap_world,
+    get_chain_detail,
+    get_chain_minigame,
+    repair_link_distortion,
+    run_background_bot_pulse,
+    set_player_role,
+    simulate_tamper_test,
+    solve_chain_minigame,
+    submit_human_step,
+    submit_resonance_vote,
+    toggle_trust_link,
+    verify_chain_integrity,
+)
+from backend.services.rag_curator import (
+    PRESENCE_CHALLENGES,
+    generate_entry_challenge,
+    generate_tactical_move_cards,
+)
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+# Состояние автономного фонового пульса живой нейросети
+background_state: dict[str, Any] = {
+    "enabled": True,
+    "interval_sec": 45,
+    "ticks": 0,
+    "last_event": "Ожидание такта",
+}
+
+
+async def _background_neural_heartbeat() -> None:
+    """Фоновый цикл строительства блокчейна NeuroChain и RAG-ветвлений автономными ботами."""
+    while True:
+        await asyncio.sleep(background_state["interval_sec"])
+        if not background_state["enabled"]:
+            continue
+        try:
+            async with AsyncSessionLocal() as db:
+                res = await run_background_bot_pulse(db, manual=False)
+                background_state["ticks"] += 1
+                background_state["last_event"] = res.get("message", "Фоновый такт выполнен.")
+        except Exception as exc:
+            background_state["last_event"] = f"Пауза фонового такта: {exc}"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await init_db()
+    async with AsyncSessionLocal() as db:
+        await ensure_bootstrap_world(db)
+    task = asyncio.create_task(_background_neural_heartbeat())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(
+    title="NeuroMorph API",
+    description="Живая органическая нейросеть: Obsidian-граф, условия входа, NeuroChain, pgvector RAG",
+    version="0.4.0",
+    lifespan=lifespan,
+)
+
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+# --- Schemas ---
+
+
+class SetRoleRequest(BaseModel):
+    role_id: str
+
+
+class JoinChainRequest(BaseModel):
+    answer_index: int | None = None
+
+
+class CreateSparkRequest(BaseModel):
+    title: str = Field(..., min_length=3, max_length=160)
+    story_format: str = Field(default="parable")
+    range_spec: str = Field(default="", max_length=240)
+    content: str = Field(..., min_length=20, max_length=4000)
+    logic_laws: list[str] = Field(default_factory=list)
+    relay_note: str = Field(default="", max_length=400)
+    target_length: int = Field(default=5, ge=3, le=7)
+    auto_advance_bots: bool = Field(default=True)
+
+
+class SubmitLinkRequest(BaseModel):
+    content: str = Field(..., min_length=15, max_length=4000)
+    new_law: str | None = Field(default=None, max_length=300)
+    relay_note: str = Field(default="", max_length=400)
+    parallel_whisper: str | None = Field(default=None, max_length=400)
+    auto_advance_bots: bool = Field(default=True)
+    move_type: str = Field(default="custom")
+
+
+class RepairLinkRequest(BaseModel):
+    claimed_type: str = Field(default="hallucination")
+    repair_note: str = Field(default="", max_length=400)
+
+
+class ResonanceVoteRequest(BaseModel):
+    suspected_ai_steps: list[int] = Field(default_factory=list)
+    best_human_step: int = Field(..., ge=0)
+    reasoning_note: str = Field(default="", max_length=600)
+
+
+class CompletePresenceRequest(BaseModel):
+    challenge_id: str
+    personal_note: str = Field(default="", max_length=500)
+
+
+class SolveMinigameRequest(BaseModel):
+    selected_index: int = Field(..., ge=0, le=3)
+
+
+class BackgroundToggleRequest(BaseModel):
+    enabled: bool
+
+
+# --- Serializers ---
+
+
+def serialize_link(link: ChainLink, revealed: bool, primary_player_id: str) -> dict[str, Any]:
+    is_you = link.author_id == primary_player_id
+    show_distortion = revealed or link.is_repaired
+    base: dict[str, Any] = {
+        "id": link.id,
+        "step_index": link.step_index,
+        "mask_label": link.mask_label,
+        "role": link.role,
+        "is_you": is_you,
+        "author_ephemeral_hash": link.author_ephemeral_hash,
+        "content": link.content,
+        "logic_laws": link.logic_laws or [],
+        "relay_note": link.relay_note or "",
+        "trust_count": link.trust_count,
+        "trusted_by_player": link.trusted_by_player,
+        "is_repaired": link.is_repaired,
+        "repair_note": link.repair_note or "",
+        "is_quarantined": link.is_quarantined,
+        "revealed_distortion": (
+            {"type": link.distortion_type, "clue": link.distortion_clue}
+            if (show_distortion and link.distortion_type != "none")
+            else None
+        ),
+        "parallel_role": link.parallel_role,
+        "parallel_ephemeral_hash": link.parallel_ephemeral_hash,
+        "parallel_content": link.parallel_content,
+        "crypto": {
+            "prev_hash": link.prev_hash,
+            "content_commit": link.content_commit,
+            "parallel_hash": link.parallel_hash,
+            "link_hash": link.link_hash,
+            "signature_hex": link.signature_hex,
+            "routing_audit": link.routing_audit or {},
+        },
+        "created_at": link.created_at.isoformat() if link.created_at else None,
+    }
+    if revealed:
+        arch_info = BOT_ARCHETYPES.get(link.author.archetype)
+        base["revealed_author"] = {
+            "display_name": link.author.display_name,
+            "is_human": link.author.is_human,
+            "archetype": link.author.archetype,
+            "archetype_title": arch_info.title_ru if arch_info else "Живой человек",
+            "public_key_hex": link.author.public_key_hex,
+        }
+        base["bot_scratchpad"] = link.bot_scratchpad
+    else:
+        base["revealed_author"] = None
+        base["bot_scratchpad"] = None
+    return base
+
+
+def _sanitize_entry_challenge(chain: StoryChain) -> dict[str, Any]:
+    raw = generate_entry_challenge(chain)
+    return {k: v for k, v in raw.items() if k != "correct_index"}
+
+
+def _compute_backlinks(chain: StoryChain, all_chains: list[StoryChain]) -> list[dict[str, Any]]:
+    backlinks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for other in all_chains:
+        if other.id == chain.id or other.id in seen:
+            continue
+        kind: str | None = None
+        if other.parent_chain_id == chain.id:
+            kind = "branch"
+        elif any(ref.get("chain_id") == chain.id for ref in (other.rag_context_refs or [])):
+            kind = "rag"
+        elif other.connected_chain_id == chain.id:
+            kind = "synapse"
+        if kind:
+            seen.add(other.id)
+            backlinks.append({"chain_id": other.id, "title": other.title, "kind": kind})
+    return backlinks
+
+
+def serialize_chain(
+    chain: StoryChain,
+    player: Participant,
+    include_links: bool = True,
+    all_chains: list[StoryChain] | None = None,
+) -> dict[str, Any]:
+    revealed = chain.status in ("awakened", "dormant")
+    fmt = STORY_FORMATS.get(chain.story_format)
+    links = sorted(chain.links, key=lambda l: l.step_index) if chain.links else []
+    authored_by_player = any(l.author_id == player.id for l in links)
+    player_participated = authored_by_player or bool(chain.joined_by_player)
+
+    if revealed:
+        revealed_participant_ids = sorted({l.author_id for l in links})
+    else:
+        revealed_participant_ids = [player.id] if player_participated else []
+
+    data: dict[str, Any] = {
+        "id": chain.id,
+        "title": chain.title,
+        "story_format": chain.story_format,
+        "story_format_label": fmt.label if fmt else chain.story_format,
+        "range_spec": chain.range_spec,
+        "target_length": chain.target_length,
+        "current_length": len(links),
+        "status": chain.status,
+        "energy_field": chain.energy_field,
+        "total_energy": round(chain.energy_field + chain.human_energy_boost, 1),
+        "coherence_score": chain.coherence_score,
+        "synchronicity_score": chain.synchronicity_score,
+        "parent_chain_id": chain.parent_chain_id,
+        "branch_depth": chain.branch_depth,
+        "rag_context_refs": chain.rag_context_refs or [],
+        "curator": {
+            "originality": chain.curator_originality,
+            "logic": chain.curator_logic,
+            "engagement": chain.curator_engagement,
+            "score": chain.curator_score,
+            "note": chain.curator_note,
+        },
+        "human_energy_boost": chain.human_energy_boost,
+        "human_boost_count": chain.human_boost_count,
+        "created_by_bg_bot": chain.created_by_bg_bot,
+        "tasks_completed": chain.tasks_completed,
+        "entry_condition_type": chain.entry_condition_type,
+        "entry_condition_label": chain.entry_condition_label,
+        "joined_by_player": chain.joined_by_player,
+        "player_participated": player_participated,
+        "revealed_participant_ids": revealed_participant_ids,
+        "human_victory": chain.human_victory,
+        "detection_accuracy": chain.detection_accuracy,
+        "human_resonance_won": chain.human_resonance_won,
+        "pos_x": chain.pos_x,
+        "pos_y": chain.pos_y,
+        "connected_chain_id": chain.connected_chain_id,
+        "created_at": chain.created_at.isoformat() if chain.created_at else None,
+        "revealed": revealed,
+    }
+    if include_links:
+        data["links"] = [serialize_link(l, revealed, player.id) for l in links]
+        data["all_logic_laws"] = [law for l in links for law in (l.logic_laws or [])]
+        data["votes_count"] = len(chain.votes or [])
+        data["repaired_count"] = sum(1 for l in links if l.is_repaired)
+        data["trust_total"] = sum(l.trust_count for l in links)
+        data["quick_prompts"] = (
+            build_quick_prompts_for_chain(chain, player.active_role)
+            if (chain.status == "active" and chain.joined_by_player)
+            else []
+        )
+        data["tactical_moves"] = (
+            generate_tactical_move_cards(chain, player.active_role)
+            if (chain.status == "active" and chain.joined_by_player)
+            else []
+        )
+        data["entry_challenge"] = (
+            _sanitize_entry_challenge(chain)
+            if (chain.status == "active" and not chain.joined_by_player)
+            else None
+        )
+        data["backlinks"] = _compute_backlinks(chain, all_chains or [])
+    return data
+
+
+# --- Routes ---
+
+
+@app.get("/", include_in_schema=False)
+async def serve_index():
+    index_path = FRONTEND_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="Frontend not found")
+    return FileResponse(str(index_path))
+
+
+@app.get("/api/health")
+async def health_check():
+    return {
+        "status": "alive",
+        "app": settings.app_name,
+        "version": "0.4.0",
+        "llm_mode": settings.llm_mode,
+        "epoch_id": settings.epoch_id,
+    }
+
+
+@app.get("/api/world")
+async def get_world_state(
+    sort_by: str = Query(default="curator"),
+    db: AsyncSession = Depends(get_db),
+):
+    player = await ensure_bootstrap_world(db)
+    chains_raw = (
+        await db.execute(
+            select(StoryChain)
+            .options(selectinload(StoryChain.links))
+            .order_by(StoryChain.created_at.desc())
+        )
+    ).scalars().all()
+
+    if sort_by == "status":
+        status_order = {"voting": 0, "active": 1, "awakened": 2, "dormant": 3}
+        chains = sorted(chains_raw, key=lambda c: (status_order.get(c.status, 9), -c.curator_score))
+    elif sort_by == "energy":
+        chains = sorted(chains_raw, key=lambda c: -(c.energy_field + c.human_energy_boost))
+    else:
+        chains = sorted(chains_raw, key=lambda c: -(c.curator_score + c.human_energy_boost * 0.2))
+
+    tactics = (
+        await db.execute(select(BotTactic).order_by(BotTactic.times_observed.desc()))
+    ).scalars().all()
+    participants = (await db.execute(select(Participant))).scalars().all()
+    participants_by_id = {p.id: p for p in participants}
+
+    # Дедуплицированные направленные рёбра Obsidian-графа
+    chain_ids = {c.id for c in chains}
+    edges_map: dict[tuple[str, str], dict[str, Any]] = {}
+    for c in chains:
+        if c.parent_chain_id and c.parent_chain_id in chain_ids:
+            key = (c.parent_chain_id, c.id)
+            edges_map[key] = {
+                "source": c.parent_chain_id,
+                "target": c.id,
+                "kind": "branch",
+                "similarity": c.synchronicity_score,
+            }
+        for ref in c.rag_context_refs or []:
+            ref_id = ref.get("chain_id")
+            if ref_id and ref_id in chain_ids and ref_id != c.id:
+                key = (ref_id, c.id)
+                if key not in edges_map:
+                    edges_map[key] = {
+                        "source": ref_id,
+                        "target": c.id,
+                        "kind": "rag",
+                        "similarity": float(ref.get("similarity_pct", 0.0)),
+                    }
+        if c.connected_chain_id and c.connected_chain_id in chain_ids and c.connected_chain_id != c.id:
+            key = (c.connected_chain_id, c.id)
+            if key not in edges_map:
+                edges_map[key] = {
+                    "source": c.connected_chain_id,
+                    "target": c.id,
+                    "kind": "synapse",
+                    "similarity": c.synchronicity_score,
+                }
+
+    # Фильтры персонажей (только игрок + открытые связи + раскрытые участники завершённых цепей!)
+    serialized_chains = [serialize_chain(c, player, include_links=False) for c in chains]
+    my_count = sum(1 for sc in serialized_chains if sc["player_participated"])
+    open_count = sum(
+        1 for sc in serialized_chains if sc["status"] == "active" and not sc["joined_by_player"]
+    )
+    filter_characters: list[dict[str, Any]] = [
+        {"id": "all", "label": "Все связи", "kind": "all", "count": len(serialized_chains)},
+        {"id": player.id, "label": "Моё участие", "kind": "player", "count": my_count},
+        {"id": "open", "label": "Открытые ко входу", "kind": "open", "count": open_count},
+    ]
+
+    revealed_counts: dict[str, int] = {}
+    for sc in serialized_chains:
+        if sc["revealed"]:
+            for pid in sc["revealed_participant_ids"]:
+                if pid != player.id:
+                    revealed_counts[pid] = revealed_counts.get(pid, 0) + 1
+    for pid, cnt in sorted(revealed_counts.items(), key=lambda kv: -kv[1]):
+        p = participants_by_id.get(pid)
+        if p:
+            filter_characters.append(
+                {
+                    "id": p.id,
+                    "label": p.display_name,
+                    "kind": "human" if p.is_human else "ai",
+                    "count": cnt,
+                }
+            )
+
+    return {
+        "epoch_id": settings.epoch_id,
+        "llm_mode": settings.llm_mode,
+        "background_pulse": background_state,
+        "player": {
+            "id": player.id,
+            "display_name": player.display_name,
+            "active_role": player.active_role,
+            "ephemeral_hash": player.ephemeral_hash,
+            "public_key_hex": player.public_key_hex,
+            "impulse_balance": player.impulse_balance,
+            "resonance_score": player.resonance_score,
+            "presence_moments_count": player.presence_moments_count,
+            "reputation": {
+                "architect": player.rep_architect,
+                "visionary": player.rep_visionary,
+                "catalyst": player.rep_catalyst,
+                "guardian": player.rep_guardian,
+            },
+        },
+        "human_roles": [
+            {
+                "id": r.id,
+                "label": r.label,
+                "tagline": r.tagline,
+                "description": r.description,
+                "power_hint": r.power_hint,
+            }
+            for r in HUMAN_ROLES.values()
+        ],
+        "interactive_starters": [
+            {
+                "id": s.id,
+                "title": s.title,
+                "story_format": s.story_format,
+                "range_spec": s.range_spec,
+                "content": s.content,
+                "logic_law": s.logic_law,
+                "relay_note": s.relay_note,
+                "vibe": s.vibe,
+            }
+            for s in INTERACTIVE_STARTERS
+        ],
+        "presence_challenges": [
+            {
+                "id": c.id,
+                "category": c.category,
+                "title": c.title,
+                "action_prompt": c.action_prompt,
+                "weave_template": c.weave_template,
+            }
+            for c in PRESENCE_CHALLENGES
+        ],
+        "network_stats": {
+            "total_chains": len(chains),
+            "awakened_chains": sum(1 for c in chains if c.status == "awakened"),
+            "active_chains": sum(1 for c in chains if c.status in ("active", "voting")),
+            "dormant_chains": sum(1 for c in chains if c.status == "dormant"),
+            "rag_branches": sum(1 for c in chains if c.parent_chain_id is not None),
+            "total_energy": round(sum(c.energy_field + c.human_energy_boost for c in chains), 1),
+            "ai_agents_online": sum(1 for p in participants if not p.is_human),
+            "tactics_learned": len(tactics),
+        },
+        "formats": [
+            {
+                "id": f.id,
+                "label": f.label,
+                "description": f.description,
+                "default_range": f.default_range,
+                "default_law": f.default_law,
+            }
+            for f in STORY_FORMATS.values()
+        ],
+        "chains": serialized_chains,
+        "graph_edges": list(edges_map.values()),
+        "filter_characters": filter_characters,
+        "tactics": [
+            {
+                "pattern_name": t.pattern_name,
+                "observation": t.observation,
+                "counter_strategy": t.counter_strategy,
+                "times_observed": t.times_observed,
+            }
+            for t in tactics[:8]
+        ],
+    }
+
+
+@app.post("/api/player/role")
+async def api_set_role(payload: SetRoleRequest, db: AsyncSession = Depends(get_db)):
+    try:
+        player = await set_player_role(db, payload.role_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"active_role": player.active_role}
+
+
+# --- «Вкус Настоящего» ---
+
+
+@app.get("/api/presence/draw")
+async def api_draw_presence():
+    pick = random.choice(PRESENCE_CHALLENGES)
+    return {
+        "id": pick.id,
+        "category": pick.category,
+        "title": pick.title,
+        "action_prompt": pick.action_prompt,
+        "weave_template": pick.weave_template,
+    }
+
+
+@app.post("/api/presence/complete")
+async def api_complete_presence(
+    payload: CompletePresenceRequest, db: AsyncSession = Depends(get_db)
+):
+    return await complete_presence_challenge(
+        db, challenge_id=payload.challenge_id, personal_note=payload.personal_note
+    )
+
+
+# --- Фоновый Пульс Живой Нейросети ---
+
+
+@app.post("/api/background/pulse")
+async def api_trigger_background_pulse(db: AsyncSession = Depends(get_db)):
+    res = await run_background_bot_pulse(db, manual=True)
+    background_state["ticks"] += 1
+    background_state["last_event"] = res.get("message", "Фоновый такт выполнен.")
+    return {**res, "background_pulse": background_state}
+
+
+@app.post("/api/background/toggle")
+async def api_toggle_background(payload: BackgroundToggleRequest):
+    background_state["enabled"] = payload.enabled
+    background_state["last_event"] = (
+        "Автономный фоновый пульс активен — боты продолжают растить NeuroChain и ветви RAG."
+        if payload.enabled
+        else "Автономный фоновый пульс на паузе (можно запускать вручную)."
+    )
+    return {"background_pulse": background_state}
+
+
+# --- Цепочки, RAG, Куратор, Энергия и Мини-игры ---
+
+
+async def _load_all_chains_for_backlinks(db: AsyncSession) -> list[StoryChain]:
+    return list((await db.execute(select(StoryChain))).scalars().all())
+
+
+@app.get("/api/chains/{chain_id}")
+async def api_get_chain(chain_id: str, db: AsyncSession = Depends(get_db)):
+    player = await ensure_bootstrap_world(db)
+    try:
+        chain = await get_chain_detail(db, chain_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return serialize_chain(chain, player, include_links=True, all_chains=all_chains)
+
+
+@app.get("/api/chains/{chain_id}/entry")
+async def api_get_entry_challenge(chain_id: str, db: AsyncSession = Depends(get_db)):
+    await ensure_bootstrap_world(db)
+    try:
+        chain = await get_chain_detail(db, chain_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    return {
+        "chain_id": chain.id,
+        "joined_by_player": chain.joined_by_player,
+        "entry_condition_type": chain.entry_condition_type,
+        "entry_condition_label": chain.entry_condition_label,
+        "challenge": None if chain.joined_by_player else _sanitize_entry_challenge(chain),
+    }
+
+
+@app.post("/api/chains/{chain_id}/join")
+async def api_join_chain(
+    chain_id: str, payload: JoinChainRequest, db: AsyncSession = Depends(get_db)
+):
+    player = await ensure_bootstrap_world(db)
+    try:
+        res = await attempt_join_chain(db, chain_id, answer_index=payload.answer_index)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return {
+        "joined": res["joined"],
+        "message": res["message"],
+        "chain": serialize_chain(res["chain"], player, include_links=True, all_chains=all_chains),
+    }
+
+
+@app.post("/api/chains")
+async def api_create_spark(payload: CreateSparkRequest, db: AsyncSession = Depends(get_db)):
+    player = await ensure_bootstrap_world(db)
+    chain = await create_spark_chain(
+        db,
+        title=payload.title,
+        story_format=payload.story_format,
+        range_spec=payload.range_spec,
+        content=payload.content,
+        logic_laws=payload.logic_laws,
+        relay_note=payload.relay_note,
+        target_length=payload.target_length,
+        auto_advance_bots=payload.auto_advance_bots,
+    )
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return serialize_chain(chain, player, include_links=True, all_chains=all_chains)
+
+
+@app.post("/api/chains/{chain_id}/boost")
+async def api_boost_chain(chain_id: str, db: AsyncSession = Depends(get_db)):
+    player = await ensure_bootstrap_world(db)
+    try:
+        res = await boost_chain_energy(db, chain_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return {
+        "message": res["message"],
+        "chain": serialize_chain(res["chain"], player, include_links=True, all_chains=all_chains),
+    }
+
+
+@app.get("/api/chains/{chain_id}/minigame")
+async def api_get_minigame(chain_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        return await get_chain_minigame(db, chain_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+
+
+@app.post("/api/chains/{chain_id}/minigame/solve")
+async def api_solve_minigame(
+    chain_id: str, payload: SolveMinigameRequest, db: AsyncSession = Depends(get_db)
+):
+    player = await ensure_bootstrap_world(db)
+    try:
+        res = await solve_chain_minigame(db, chain_id, payload.selected_index)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return {
+        "correct": res["correct"],
+        "message": res["message"],
+        "chain": serialize_chain(res["chain"], player, include_links=True, all_chains=all_chains),
+    }
+
+
+@app.post("/api/chains/{chain_id}/links")
+async def api_submit_link(
+    chain_id: str, payload: SubmitLinkRequest, db: AsyncSession = Depends(get_db)
+):
+    player = await ensure_bootstrap_world(db)
+    try:
+        chain = await submit_human_step(
+            db,
+            chain_id=chain_id,
+            content=payload.content,
+            new_law=payload.new_law,
+            relay_note=payload.relay_note,
+            parallel_whisper=payload.parallel_whisper,
+            auto_advance_bots=payload.auto_advance_bots,
+            move_type=payload.move_type,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return serialize_chain(chain, player, include_links=True, all_chains=all_chains)
+
+
+@app.post("/api/chains/{chain_id}/links/{step_index}/trust")
+async def api_trust_link(chain_id: str, step_index: int, db: AsyncSession = Depends(get_db)):
+    player = await ensure_bootstrap_world(db)
+    try:
+        res = await toggle_trust_link(db, chain_id, step_index)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return {
+        "trusted": res["trusted"],
+        "message": res["message"],
+        "chain": serialize_chain(res["chain"], player, include_links=True, all_chains=all_chains),
+    }
+
+
+@app.post("/api/chains/{chain_id}/links/{step_index}/repair")
+async def api_repair_link(
+    chain_id: str,
+    step_index: int,
+    payload: RepairLinkRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    player = await ensure_bootstrap_world(db)
+    try:
+        res = await repair_link_distortion(
+            db,
+            chain_id=chain_id,
+            step_index=step_index,
+            claimed_type=payload.claimed_type,
+            repair_note=payload.repair_note,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return {
+        "hit": res["hit"],
+        "distortion_type": res["distortion_type"],
+        "distortion_clue": res["distortion_clue"],
+        "message": res["message"],
+        "chain": serialize_chain(res["chain"], player, include_links=True, all_chains=all_chains),
+    }
+
+
+@app.post("/api/chains/{chain_id}/advance")
+async def api_advance_step(chain_id: str, db: AsyncSession = Depends(get_db)):
+    player = await ensure_bootstrap_world(db)
+    try:
+        chain = await advance_single_network_step(db, chain_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return serialize_chain(chain, player, include_links=True, all_chains=all_chains)
+
+
+@app.post("/api/chains/{chain_id}/resonance")
+async def api_submit_resonance(
+    chain_id: str, payload: ResonanceVoteRequest, db: AsyncSession = Depends(get_db)
+):
+    player = await ensure_bootstrap_world(db)
+    try:
+        result = await submit_resonance_vote(
+            db,
+            chain_id=chain_id,
+            suspected_ai_steps=payload.suspected_ai_steps,
+            best_human_step=payload.best_human_step,
+            reasoning_note=payload.reasoning_note,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    all_chains = await _load_all_chains_for_backlinks(db)
+    return {
+        "chain": serialize_chain(result["chain"], player, include_links=True, all_chains=all_chains),
+        "vote_commit_hash": result["vote_commit_hash"],
+        "human_victory": result["human_victory"],
+        "detection_accuracy": result["detection_accuracy"],
+        "human_resonance_won": result["human_resonance_won"],
+        "energy_field": result["energy_field"],
+        "verdict_message": result["verdict_message"],
+    }
+
+
+@app.get("/api/chains/{chain_id}/verify")
+async def api_verify_chain(chain_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        return await verify_chain_integrity(db, chain_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+
+
+@app.get("/api/chains/{chain_id}/tamper-test")
+async def api_tamper_test(
+    chain_id: str,
+    step_index: int = Query(default=0, ge=0),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await simulate_tamper_test(db, chain_id, tamper_step_index=step_index)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

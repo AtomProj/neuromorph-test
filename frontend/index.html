@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NeuroMorph — Живая сеть связей</title>
+  <meta name="description" content="Логико-творческая игра в живой органической нейросети с Obsidian-графом, прозрачным блокчейном NeuroChain и живым pgvector RAG." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3CradialGradient id='g' cx='35%25' cy='35%25'%3E%3Cstop offset='0%25' stop-color='%23f2b646'/%3E%3Cstop offset='75%25' stop-color='%2335bfa8'/%3E%3Cstop offset='100%25' stop-color='%230c181d'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='14' fill='url(%23g)'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Тонкая верхняя панель (56px) -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"></div>
+      <h1 class="brand-title">NeuroMorph</h1>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-open-profile" class="profile-chip" type="button" title="Открыть профиль «Мой Нейрон»">
+        <span class="chip-role" id="chip-role">Фантазёр</span>
+        <span class="chip-sep">·</span>
+        <span class="chip-stat" id="chip-impulse">⚡ 15</span>
+        <span class="chip-sep">·</span>
+        <span class="chip-stat chip-gold" id="chip-resonance">✦ 14</span>
+      </button>
+      <button id="btn-open-presence" class="btn btn-warm btn-sm" type="button">Настоящее</button>
+      <button id="btn-open-spark" class="btn btn-primary btn-sm" type="button">+ Искра</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Левая зона: Obsidian-граф связей + фильтр персонажей -->
+    <section class="graph-pane" aria-label="Граф связей NeuroMorph">
+      <div class="graph-toolbar">
+        <select id="character-filter" class="tool-select" aria-label="Фильтр по участию персонажа"></select>
+        <label class="tool-toggle" title="Скрывать неподходящие узлы вместо затемнения">
+          <input type="checkbox" id="filter-isolate" />
+          <span>Изолировать</span>
+        </label>
+        <input id="graph-search" class="tool-input" type="search" placeholder="Поиск связи…" aria-label="Поиск связи" />
+        <select id="sort-select" class="tool-select tool-select-sm" aria-label="Сортировка">
+          <option value="curator">Куратор</option>
+          <option value="energy">Энергия</option>
+          <option value="status">Активные</option>
+        </select>
+        <div class="bg-chip">
+          <button id="btn-bg-toggle" class="bg-dot-btn" type="button" title="Пауза / включение фонового пульса">
+            <span id="bg-pulse-dot" class="pulse-dot"></span>
+            <span>Фон</span>
+          </button>
+          <button id="btn-bg-pulse-now" class="bg-step-btn" type="button" title="Запустить фоновый такт сейчас">↻</button>
+        </div>
+      </div>
+
+      <div class="graph-canvas-wrap">
+        <canvas id="neural-canvas"></canvas>
+        <div id="canvas-tooltip" class="canvas-tooltip hidden"></div>
+        <div class="graph-overlay-controls">
+          <button id="btn-zoom-in" class="zoom-btn" type="button" title="Приблизить">+</button>
+          <button id="btn-zoom-out" class="zoom-btn" type="button" title="Отдалить">−</button>
+          <button id="btn-zoom-reset" class="zoom-btn" type="button" title="Сбросить вид">⌖</button>
+        </div>
+        <div class="graph-legend">
+          <span><i class="dot dot-awakened"></i>Пробуждена</span>
+          <span><i class="dot dot-active"></i>В игре</span>
+          <span><i class="dot dot-open"></i>Открыт вход</span>
+          <span><i class="dot dot-dormant"></i>Спящий</span>
+        </div>
+      </div>
+
+      <div class="node-list" id="chain-strip" aria-label="Список связей"></div>
+    </section>
+
+    <!-- Правая зона: Чистая 3-вкладочная камера -->
+    <section class="chamber-pane" aria-label="Камера связи">
+      <div class="chamber-empty" id="chamber-empty">
+        <h2>Выберите узел на графе</h2>
+      </div>
+
+      <div id="chamber-content" class="hidden">
+        <header class="chamber-head">
+          <div class="chamber-pills">
+            <span class="pill" id="chain-format">Притча</span>
+            <span class="pill pill-accent" id="chain-status">Активна</span>
+            <span class="pill pill-gold" id="chain-energy">Поле 0</span>
+            <span class="pill hidden" id="chain-entry-pill">Ключ закона</span>
+          </div>
+          <h2 class="chain-title" id="chain-title">—</h2>
+          <p class="chain-range" id="chain-range">—</p>
+
+          <div class="chamber-vitals">
+            <div class="step-dots" id="step-dots" aria-label="Прогресс звеньев"></div>
+            <div class="coherence-inline">
+              <span class="coh-label">Целостность</span>
+              <div class="coh-track"><div id="coherence-fill" class="coh-fill"></div></div>
+              <strong id="coherence-value">100%</strong>
+            </div>
+          </div>
+
+          <!-- 3 чистые вкладки -->
+          <nav class="chamber-tabs" role="tablist" aria-label="Разделы связи">
+            <button id="tab-play" class="tab-btn active" type="button" role="tab" data-tab="play" aria-selected="true">Игра</button>
+            <button id="tab-links" class="tab-btn" type="button" role="tab" data-tab="links" aria-selected="false">Связи и Контур</button>
+            <button id="tab-chain" class="tab-btn" type="button" role="tab" data-tab="chain" aria-selected="false">NeuroChain</button>
+          </nav>
+        </header>
+
+        <!-- ВКЛАДКА 1: ИГРА -->
+        <div id="panel-play" class="tab-panel" role="tabpanel">
+          <!-- Карточка условия входа в открытую связь -->
+          <div id="entry-gate-card" class="entry-gate-card hidden">
+            <div class="entry-gate-head">
+              <span class="pill pill-gold" id="entry-label">Ключ закона</span>
+              <span class="entry-reward">+1 ⚡ · +5% Целостности</span>
+            </div>
+            <p class="entry-question" id="entry-question">—</p>
+            <div id="entry-options" class="entry-options"></div>
+          </div>
+
+          <!-- Лента звеньев -->
+          <div id="links-feed" class="links-feed"></div>
+
+          <!-- Итоговый вердикт -->
+          <div id="verdict-panel" class="verdict-panel hidden"></div>
+
+          <!-- Интерактивный ход с 3 карточками-развилками -->
+          <form id="link-form" class="composer-panel hidden">
+            <div class="move-cards" id="move-cards"></div>
+
+            <textarea id="input-link-content" rows="3" required placeholder="Ваш ход (выберите развилку выше или напишите своё)…"></textarea>
+
+            <details class="details-toggle">
+              <summary>+ Детали хода</summary>
+              <div class="field-row" style="margin-top:10px;">
+                <input id="input-link-law" type="text" placeholder="Новый закон цепи" />
+                <input id="input-link-relay" type="text" placeholder="Анонимная записка" />
+              </div>
+              <input id="input-link-parallel" type="text" style="margin-top:8px;" placeholder="Параллельный шёпот (ParallelHash)" />
+            </details>
+
+            <div class="composer-footer">
+              <div class="composer-secondary">
+                <button id="btn-advance-step" class="btn btn-subtle btn-sm hidden" type="button">Пропустить ход (XOR)</button>
+                <button id="btn-enter-resonance" class="btn btn-warm btn-sm hidden" type="button">Совет Резонанса</button>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-link">Сделать ход</button>
+            </div>
+          </form>
+
+          <!-- Совет Резонанса -->
+          <form id="resonance-form" class="resonance-panel hidden">
+            <h3>Совет Резонанса</h3>
+            <div id="resonance-options" class="resonance-options"></div>
+            <input id="input-resonance-note" type="text" placeholder="Короткое наблюдение (в Commit-Reveal)…" />
+            <div class="composer-actions" style="margin-top:12px;">
+              <button type="submit" class="btn btn-gold btn-sm" id="btn-submit-resonance">Пробудить связь</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- ВКЛАДКА 2: СВЯЗИ И КОНТУР -->
+        <div id="panel-links" class="tab-panel hidden" role="tabpanel">
+          <!-- Рейтинг Куратора и подпитка -->
+          <div class="card-block curator-compact">
+            <div class="curator-row">
+              <div>
+                <span class="kicker">ИИ-Куратор</span>
+                <div class="curator-score-line">
+                  <strong class="curator-big" id="curator-total">★ 0.0</strong>
+                  <span class="cur-mini">Ориг. <b id="cur-orig">—</b></span>
+                  <span class="cur-mini">Логика <b id="cur-logic">—</b></span>
+                  <span class="cur-mini">Увлек. <b id="cur-eng">—</b></span>
+                </div>
+              </div>
+              <button id="btn-boost-energy" class="btn btn-warm btn-sm" type="button">⚡ +10 энергии</button>
+            </div>
+            <p class="curator-note" id="curator-note">—</p>
+            <div class="boost-line" id="boost-meta">Подпитка людей: +0</div>
+          </div>
+
+          <!-- Obsidian [[ссылки]] (исходящие RAG и входящие backlinks) -->
+          <div class="card-block">
+            <span class="kicker">Ссылки графа [[Wiki-links]]</span>
+            <div id="wikilinks-outgoing" class="wikilinks-group"></div>
+            <div id="wikilinks-incoming" class="wikilinks-group"></div>
+          </div>
+
+          <!-- Законы цепи -->
+          <div class="card-block" id="laws-box">
+            <span class="kicker">Законы цепи</span>
+            <ul id="laws-list" class="clean-list"></ul>
+          </div>
+
+          <!-- Встроенная логическая мини-игра Контур Синапса -->
+          <div class="card-block minigame-block">
+            <div class="mg-top">
+              <div>
+                <span class="kicker">Контур Синапса</span>
+                <strong id="mg-title" class="mg-title">Калибровка логики</strong>
+              </div>
+              <span class="pill" id="mg-counter">0 выполнено</span>
+            </div>
+            <p id="mg-instruction" class="mg-desc"></p>
+            <div id="mg-options" class="mg-options"></div>
+            <button id="btn-load-minigame" class="btn btn-subtle btn-sm" type="button" style="margin-top:8px;">Новая задача</button>
+          </div>
+        </div>
+
+        <!-- ВКЛАДКА 3: NEUROCHAIN -->
+        <div id="panel-chain" class="tab-panel hidden" role="tabpanel">
+          <div class="chain-actions-row">
+            <button id="btn-verify-wave" class="btn btn-primary btn-sm" type="button">Волна верификации</button>
+            <button id="btn-tamper-lab" class="btn btn-subtle btn-sm" type="button">Тест на подмену</button>
+            <button id="btn-tamper-reset" class="btn btn-subtle btn-sm hidden" type="button">Сбросить</button>
+          </div>
+
+          <div id="block-strip" class="block-strip"></div>
+          <div id="blockchain-status-bar" class="verify-banner hidden"></div>
+          <div id="block-detail-card" class="block-detail-card hidden"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Выдвижная панель «Мой Нейрон» (вместо висящей полосы статистики) -->
+  <div id="profile-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="profile-drawer" class="profile-drawer hidden" aria-label="Мой Нейрон">
+    <div class="drawer-head">
+      <h2>Мой Нейрон</h2>
+      <button id="btn-close-profile" class="icon-close" type="button" aria-label="Закрыть">&times;</button>
+    </div>
+    <div class="drawer-body">
+      <!-- 4-осевой SVG Радар талантов -->
+      <div class="radar-card">
+        <svg id="radar-svg" viewBox="0 0 260 220" width="260" height="220" aria-label="Профиль талантов"></svg>
+      </div>
+
+      <!-- 2×2 плитки статистики -->
+      <div class="stat-grid">
+        <div class="stat-tile"><span>Импульсы</span><strong id="prof-impulse">0</strong></div>
+        <div class="stat-tile"><span>Резонанс</span><strong class="gold" id="prof-resonance">0</strong></div>
+        <div class="stat-tile"><span>Пробуждено</span><strong id="prof-awakened">0 / 0</strong></div>
+        <div class="stat-tile"><span>Настоящее</span><strong id="prof-presence">0</strong></div>
+      </div>
+
+      <div class="hash-row">
+        <span>Эфемерный хеш</span>
+        <code id="prof-ephemeral" title="Нажмите, чтобы скопировать">—</code>
+      </div>
+
+      <!-- 2×2 переключатель ролей -->
+      <div class="drawer-section">
+        <span class="kicker">Амплуа</span>
+        <div id="role-grid" class="role-grid"></div>
+      </div>
+
+      <!-- Мета-Наблюдатель -->
+      <details class="observer-details">
+        <summary>
+          <span>Мета-Наблюдатель (pgvector)</span>
+          <span class="mono-accent" id="tactics-count">0</span>
+        </summary>
+        <div id="tactics-list" class="tactics-list"></div>
+      </details>
+    </div>
+  </aside>
+
+  <!-- Модальное окно «Вкус Настоящего» -->
+  <div id="presence-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="presence-modal-title">
+    <div class="modal-card presence-card">
+      <div class="modal-head">
+        <div>
+          <span class="kicker" id="presence-category">Момент</span>
+          <h2 id="presence-modal-title">Вкус Настоящего</h2>
+        </div>
+        <button id="btn-close-presence" class="icon-close" type="button" aria-label="Закрыть">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="presence-box">
+          <h3 id="presence-title">—</h3>
+          <p id="presence-action">—</p>
+        </div>
+        <textarea id="presence-note" rows="3" placeholder="Ваше ощущение прямо сейчас (необязательно)…"></textarea>
+        <div class="modal-foot">
+          <button id="btn-presence-another" class="btn btn-subtle btn-sm" type="button">Другой</button>
+          <div class="foot-actions">
+            <button id="btn-presence-done" class="btn btn-warm btn-sm" type="button">Выполнено (+2 ⚡)</button>
+            <button id="btn-presence-weave" class="btn btn-primary btn-sm" type="button">Вплести в ход</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно «Новая Искра» -->
+  <div id="spark-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="spark-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="spark-modal-title">Новая Искра</h2>
+        <button id="btn-close-spark" class="icon-close" type="button" aria-label="Закрыть">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="starters-head">
+          <span class="kicker">Быстрые затравки</span>
+          <button id="btn-shuffle-starters" class="btn btn-subtle btn-sm" type="button">Случайная</button>
+        </div>
+        <div id="starters-deck" class="starters-deck"></div>
+
+        <form id="spark-form" style="margin-top:14px;">
+          <div class="field-row">
+            <select id="spark-format" aria-label="Формат"></select>
+            <select id="spark-length" aria-label="Длина цепи">
+              <option value="4">4 звена</option>
+              <option value="5" selected>5 звеньев</option>
+              <option value="6">6 звеньев</option>
+              <option value="7">7 звеньев</option>
+            </select>
+          </div>
+          <input id="spark-title" type="text" required placeholder="Название" style="margin-top:10px;" />
+          <input id="spark-range" type="text" placeholder="Диапазон (от → к)" style="margin-top:10px;" />
+          <textarea id="spark-content" rows="4" required placeholder="Начало истории или мысли…" style="margin-top:10px;"></textarea>
+          <div class="field-row" style="margin-top:10px;">
+            <input id="spark-law" type="text" placeholder="Закон цепи" />
+            <input id="spark-relay" type="text" placeholder="Записка следующему" />
+          </div>
+          <div class="modal-foot" style="margin-top:14px;">
+            <span class="cost-note">−1 ⚡ · Авто-ветвление в RAG</span>
+            <button type="submit" class="btn btn-primary btn-sm" id="btn-create-spark">Запустить</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Оверлей сборки блока -->
+  <div id="forge-overlay" class="modal-backdrop hidden" aria-live="polite">
+    <div class="forge-card">
+      <h3 class="forge-title">Сборка блока NeuroChain</h3>
+      <div class="forge-pipeline">
+        <div class="forge-stage" id="forge-step-1"><span class="forge-num">1</span><strong>Commit + Ed25519</strong></div>
+        <div class="forge-stage" id="forge-step-2"><span class="forge-num">2</span><strong>ParallelHash + SHA-256</strong></div>
+        <div class="forge-stage" id="forge-step-3"><span class="forge-num">3</span><div><strong>XOR-отбор</strong><p id="forge-xor-summary"></p></div></div>
+      </div>
+      <div class="forge-dna" id="forge-dna"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/graph.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
