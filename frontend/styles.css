@@ -216,14 +216,14 @@ textarea { resize: vertical; }
 .graph-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   margin-bottom: 10px;
 }
 
-.tool-select { width: auto; min-width: 135px; padding: 6px 10px; font-size: 12.5px; border-radius: 8px; }
-.tool-select-sm { min-width: 96px; }
-.tool-input { flex: 1; min-width: 120px; padding: 6px 10px; font-size: 12.5px; border-radius: 8px; }
+.tool-select { width: auto; min-width: 112px; max-width: 155px; padding: 6px 8px; font-size: 12px; border-radius: 8px; }
+.tool-select-sm { min-width: 84px; }
+.tool-input { flex: 1; min-width: 88px; padding: 6px 9px; font-size: 12px; border-radius: 8px; }
 
 .tool-toggle {
   display: inline-flex;

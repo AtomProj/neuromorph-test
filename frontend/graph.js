@@ -313,9 +313,9 @@
       if (!n) return;
 
       // Мягкая пружинная стабилизация (Force-Directed как в Obsidian)
-      const repulsion = 5600;
+      const repulsion = 8200;
       const centerGravity = 0.008;
-      const springLen = 138;
+      const springLen = 158;
       const springK = 0.026;
       const damping = 0.84;
 
@@ -564,7 +564,7 @@
           const title = String(n.data.title || "");
           const label = isHovered || isSelected
             ? (title.length > 34 ? `${title.slice(0, 33)}…` : title)
-            : (title.length > 22 ? `${title.slice(0, 21)}…` : title);
+            : (title.length > 16 ? `${title.slice(0, 15)}…` : title);
           ctx.font = `${isSelected || isHovered ? 600 : 500} ${Math.max(10.5, Math.min(13.5, 11.8 * this.cam.zoom))}px "Plus Jakarta Sans", sans-serif`;
           ctx.textAlign = "center";
           ctx.fillStyle = isSelected || isHovered ? "hsla(42, 36%, 96%, 0.98)" : "hsla(42, 24%, 88%, 0.78)";

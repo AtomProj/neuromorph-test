@@ -230,9 +230,9 @@
   }
 
   function renderRadarSvg(rep) {
-    const cx = 130;
+    const cx = 150;
     const cy = 112;
-    const maxR = 72;
+    const maxR = 62;
     const scaleMax = Math.max(4, rep.architect, rep.visionary, rep.catalyst, rep.guardian) * 1.15;
 
     const axes = [
