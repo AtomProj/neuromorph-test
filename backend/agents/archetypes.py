@@ -100,6 +100,66 @@ STORY_FORMATS: dict[str, StoryFormatSpec] = {
 
 
 @dataclass(frozen=True)
+class InterestSphereSpec:
+    id: str
+    label: str
+    tagline: str
+    formats: tuple[str, ...]
+    coming_soon: bool = False
+
+
+INTEREST_SPHERES: list[InterestSphereSpec] = [
+    InterestSphereSpec(
+        id="stories",
+        label="Истории",
+        tagline="Притчи, сказки, фантазии и письма сквозь время",
+        formats=("parable", "fairy_tale", "fantasy", "letter"),
+        coming_soon=False,
+    ),
+    InterestSphereSpec(
+        id="music",
+        label="Музыка и Ритм",
+        tagline="Песни, ритмические звенья и мелодии блоков",
+        formats=("song",),
+        coming_soon=False,
+    ),
+    InterestSphereSpec(
+        id="logic",
+        label="Логика и Загадки",
+        tagline="Рассуждения с диапазоном, законы мира и дедукция",
+        formats=("reasoning",),
+        coming_soon=False,
+    ),
+    InterestSphereSpec(
+        id="visual",
+        label="Образы и Арт",
+        tagline="Визуальные цепи и генерация образов по смыслу блока",
+        formats=(),
+        coming_soon=True,
+    ),
+    InterestSphereSpec(
+        id="ideas",
+        label="Наука и Идеи",
+        tagline="Коллективные гипотезы, мысленные эксперименты и открытия",
+        formats=(),
+        coming_soon=True,
+    ),
+    InterestSphereSpec(
+        id="aid",
+        label="Взаимопомощь",
+        tagline="Анонимный подхват задумок и дарение импульсов",
+        formats=(),
+        coming_soon=True,
+    ),
+]
+
+SPHERE_BY_ID: dict[str, InterestSphereSpec] = {s.id: s for s in INTEREST_SPHERES}
+STORY_FORMAT_TO_SPHERE: dict[str, str] = {
+    fmt_id: sphere.id for sphere in INTEREST_SPHERES for fmt_id in sphere.formats
+}
+
+
+@dataclass(frozen=True)
 class InteractiveStarter:
     id: str
     title: str

@@ -10,8 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ARENA_ZOOM,
   LITMUS_QUESTIONS,
+  computeArenaTransform,
   createArenaState,
   findChamberName,
   getInspectResponse,
@@ -388,8 +388,9 @@ export default function SynapseArena({ theme, onCompleteArena, onToast }) {
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     const s = stateRef.current;
-    const wx = (e.clientX - rect.left - rect.width / 2) / ARENA_ZOOM + s.camX;
-    const wy = (e.clientY - rect.top - (rect.height / 2 + 24)) / ARENA_ZOOM + s.camY;
+    const { zoom, camX, camY, originX, originY } = computeArenaTransform(rect.width, rect.height, s);
+    const wx = (e.clientX - rect.left - originX) / zoom + camX;
+    const wy = (e.clientY - rect.top - originY) / zoom + camY;
     s.player.targetX = wx;
     s.player.targetY = wy;
     s.player.rippleTimer = 1;

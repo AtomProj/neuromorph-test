@@ -529,22 +529,45 @@ function drawOrganism(ctx, x, y, color, dir, walkPhase, label, pal, highlight, b
 
 export const ARENA_ZOOM = 0.72;
 
+export function computeArenaTransform(width, height, state) {
+  const fitZoom = Math.min((width - 44) / 1280, (height - 112) / 960);
+  const overviewMode = fitZoom >= 0.46;
+  const zoom = overviewMode ? Math.min(0.76, fitZoom) : 0.52;
+  const camX = overviewMode ? state.camX * 0.22 : state.camX;
+  const camY = overviewMode ? -70 + (state.camY - 45) * 0.22 : state.camY - 16;
+  return { zoom, camX, camY, originX: width / 2, originY: height / 2 - 4, overviewMode };
+}
+
 export function renderArena(ctx, width, height, state, theme) {
   const pal = getPalette(theme);
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = pal.voidBg;
   ctx.fillRect(0, 0, width, height);
 
+  // Living breathing backdrop wash behind arena
+  const gx = width * (0.5 + Math.sin(state.time * 0.22) * 0.14);
+  const gy = height * (0.48 + Math.cos(state.time * 0.18) * 0.12);
+  const wash = ctx.createRadialGradient(gx, gy, 20, gx, gy, Math.max(width, height) * 0.65);
+  wash.addColorStop(0, pal.primary);
+  wash.addColorStop(1, 'transparent');
   ctx.save();
-  ctx.translate(width / 2, height / 2 + 24);
-  ctx.scale(ARENA_ZOOM, ARENA_ZOOM);
-  ctx.translate(-state.camX, -state.camY);
+  ctx.globalAlpha = state.sabotageActive ? 0.06 : 0.09;
+  ctx.fillStyle = wash;
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+
+  const { zoom, camX, camY, originX, originY } = computeArenaTransform(width, height, state);
+
+  ctx.save();
+  ctx.translate(originX, originY);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-camX, -camY);
 
   // Ambient floating spores
   for (const s of state.spores) {
     const sx = s.x + Math.sin(s.phase) * 14;
     ctx.fillStyle = pal.primary;
-    ctx.globalAlpha = 0.16;
+    ctx.globalAlpha = 0.18 + Math.sin(s.phase * 1.3) * 0.06;
     ctx.beginPath();
     ctx.arc(sx, s.y, s.r, 0, Math.PI * 2);
     ctx.fill();
@@ -552,7 +575,8 @@ export function renderArena(ctx, width, height, state, theme) {
   ctx.globalAlpha = 1;
 
   // Draw axon corridors
-  for (const [aid, bid] of CORRIDORS) {
+  for (let ci = 0; ci < CORRIDORS.length; ci++) {
+    const [aid, bid] = CORRIDORS[ci];
     const a = CHAMBER_MAP[aid];
     const b = CHAMBER_MAP[bid];
     ctx.lineCap = 'round';
@@ -570,20 +594,31 @@ export function renderArena(ctx, width, height, state, theme) {
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
 
-    // Flowing impulse line
-    const t = (state.time * 0.25) % 1;
+    // Flowing luminous impulse spark
+    const t = (state.time * 0.28 + ci * 0.17) % 1;
     const px = a.x + (b.x - a.x) * t;
     const py = a.y + (b.y - a.y) * t;
+    const sparkColor = state.sabotageActive ? pal.coral : pal.primary;
+    const sg = ctx.createRadialGradient(px, py, 0, px, py, 16);
+    sg.addColorStop(0, sparkColor);
+    sg.addColorStop(1, 'transparent');
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = sg;
     ctx.beginPath();
-    ctx.fillStyle = state.sabotageActive ? pal.coral : pal.primary;
-    ctx.globalAlpha = 0.38;
+    ctx.arc(px, py, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = sparkColor;
+    ctx.beginPath();
     ctx.arc(px, py, 3.2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
 
   // Draw 6 organic sculpted chambers
-  for (const c of CHAMBERS) {
+  for (let i = 0; i < CHAMBERS.length; i++) {
+    const c = CHAMBERS[i];
     const accent = pal[c.accent] || pal.primary;
 
     // Grounded soft shadow
@@ -600,6 +635,18 @@ export function renderArena(ctx, width, height, state, theme) {
     ctx.ellipse(c.x, c.y, c.rx, c.ry, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+
+    // Soft pulsing inner bioluminescent aura
+    const aura = ctx.createRadialGradient(c.x, c.y, 12, c.x, c.y, Math.max(c.rx, c.ry));
+    aura.addColorStop(0, accent);
+    aura.addColorStop(1, 'transparent');
+    ctx.save();
+    ctx.globalAlpha = 0.08 + 0.04 * Math.sin(state.time * 1.4 + i);
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, c.rx - 4, c.ry - 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
 
     // Chamber centerpiece motif
     ctx.save();

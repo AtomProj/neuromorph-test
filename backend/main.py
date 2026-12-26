@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 import random
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,7 +19,10 @@ from backend.agents.archetypes import (
     BOT_ARCHETYPES,
     HUMAN_ROLES,
     INTERACTIVE_STARTERS,
+    INTEREST_SPHERES,
+    SPHERE_BY_ID,
     STORY_FORMATS,
+    STORY_FORMAT_TO_SPHERE,
 )
 from backend.config import settings
 from backend.db.engine import AsyncSessionLocal, get_db, init_db
@@ -57,7 +61,7 @@ FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend_dist"
 # Состояние автономного фонового пульса живой нейросети
 background_state: dict[str, Any] = {
     "enabled": True,
-    "interval_sec": 45,
+    "interval_sec": 25,
     "ticks": 0,
     "last_event": "Ожидание такта",
 }
@@ -96,8 +100,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="NeuroMorph API",
-    description="Живая органическая нейросеть: Obsidian-граф, консенсус 3/3, Синапс-Арена, NeuroChain, pgvector RAG",
-    version="0.5.0",
+    description="Живая органическая нейросеть: Obsidian-граф, консенсус 3/3, Синапс-Арена, NeuroChain, pgvector RAG, сферы интересов и артефакты блоков",
+    version="0.6.0",
     lifespan=lifespan,
 )
 
@@ -275,6 +279,8 @@ def serialize_chain(
 ) -> dict[str, Any]:
     revealed = chain.status in ("awakened", "dormant")
     fmt = STORY_FORMATS.get(chain.story_format)
+    sphere_id = STORY_FORMAT_TO_SPHERE.get(chain.story_format, "stories")
+    sphere_label = SPHERE_BY_ID[sphere_id].label
     links = sorted(chain.links, key=lambda l: l.step_index) if chain.links else []
     authored_by_player = any(l.author_id == player.id for l in links)
     player_participated = authored_by_player or bool(chain.joined_by_player)
@@ -289,6 +295,8 @@ def serialize_chain(
         "title": chain.title,
         "story_format": chain.story_format,
         "story_format_label": fmt.label if fmt else chain.story_format,
+        "sphere_id": sphere_id,
+        "sphere_label": sphere_label,
         "range_spec": chain.range_spec,
         "target_length": chain.target_length,
         "current_length": len(links),
@@ -369,7 +377,7 @@ async def health_check():
     return {
         "status": "alive",
         "app": settings.app_name,
-        "version": "0.5.0",
+        "version": "0.6.0",
         "llm_mode": settings.llm_mode,
         "epoch_id": settings.epoch_id,
     }
@@ -466,6 +474,124 @@ async def get_world_state(
                 }
             )
 
+    sphere_counts: dict[str, int] = {}
+    for sc in serialized_chains:
+        sid = sc["sphere_id"]
+        sphere_counts[sid] = sphere_counts.get(sid, 0) + 1
+
+    finalized_blocks = 0
+    pending_blocks = 0
+    artifact_candidates: list[tuple[int, dict[str, Any]]] = []
+    for c in chains:
+        fmt = STORY_FORMATS.get(c.story_format)
+        sid = STORY_FORMAT_TO_SPHERE.get(c.story_format, "stories")
+        for l in c.links or []:
+            c_status = getattr(l, "consensus_status", "finalized")
+            if c_status == "finalized":
+                finalized_blocks += 1
+                if l.link_hash:
+                    sort_key = (1 if l.author_id == player.id else 0) * 10000 + l.step_index
+                    artifact_candidates.append(
+                        (
+                            sort_key,
+                            {
+                                "chain_id": c.id,
+                                "chain_title": c.title,
+                                "step_index": l.step_index,
+                                "link_hash": l.link_hash,
+                                "story_format_label": fmt.label if fmt else c.story_format,
+                                "sphere_id": sid,
+                                "mask_label": l.mask_label,
+                                "is_you": l.author_id == player.id,
+                            },
+                        )
+                    )
+            elif c_status == "pending_consensus":
+                pending_blocks += 1
+    artifact_candidates.sort(key=lambda item: -item[0])
+    finalized_artifacts = [item[1] for item in artifact_candidates[:12]]
+
+    awakened_chains = sum(1 for c in chains if c.status == "awakened")
+    awakening_pct = max(
+        5,
+        min(
+            100,
+            round(
+                ((awakened_chains * 20) + (finalized_blocks * 4) + ((player.presence_moments_count or 0) * 6))
+                / 1.4
+            ),
+        ),
+    )
+
+    rep_sum = (
+        (player.rep_architect or 0)
+        + (player.rep_visionary or 0)
+        + (player.rep_catalyst or 0)
+        + (player.rep_guardian or 0)
+    )
+    xp = int(
+        round(
+            (player.resonance_score or 0) * 2
+            + (player.impulse_balance or 0) * 5
+            + rep_sum * 18
+            + (player.presence_moments_count or 0) * 25
+        )
+    )
+    level = 1 + xp // 120
+    level_titles = [
+        "Искра",
+        "Синапс",
+        "Проводник",
+        "Резонатор",
+        "Архитектор Поля",
+        "Живой Узел",
+    ]
+    daily_pool = [
+        {
+            "title": "Живой свидетель консенсуса",
+            "prompt": "Проверь открытый блок 2/3 или найди неточность в свежей цепи историй.",
+            "target": 3,
+            "progress": min(3, finalized_blocks),
+        },
+        {
+            "title": "Вкус настоящего",
+            "prompt": "Выполни одну практику присутствия и вплети реальное наблюдение в нейросеть.",
+            "target": 2,
+            "progress": min(2, player.presence_moments_count or 0),
+        },
+        {
+            "title": "Голос против шаблона",
+            "prompt": "Добавь звено или раскрой маскировку ИИ в любой ветке поля сегодня.",
+            "target": 5,
+            "progress": min(5, finalized_blocks),
+        },
+    ]
+    daily_impulse = daily_pool[date.today().toordinal() % len(daily_pool)]
+
+    rewards_preview = [
+        {
+            "id": "artifact",
+            "title": "Артефакт запечатанного блока",
+            "status": "active",
+            "badge": "Доступно сейчас",
+            "detail": "Уникальный SVG-образ и WebAudio-мелодия из link_hash при консенсусе 3/3.",
+        },
+        {
+            "id": "season_relic",
+            "title": "Редкие реликвии сезона и титулы",
+            "status": "upcoming",
+            "badge": "v0.7",
+            "detail": "Сезонные палитры графа, лиги резонанса и коллекционные знаки живого нейрона.",
+        },
+        {
+            "id": "ozon_cert",
+            "title": "Электронный сертификат Ozon",
+            "status": "planned",
+            "badge": "Фаза 2 · Планируется",
+            "detail": "Реальное вознаграждение за лучший блок недели после запуска правил акции, закупки пула от юрлица и антифрод-верификации 3/3 (без фейковых промокодов).",
+        },
+    ]
+
     return {
         "epoch_id": settings.epoch_id,
         "llm_mode": settings.llm_mode,
@@ -479,6 +605,12 @@ async def get_world_state(
             "impulse_balance": player.impulse_balance,
             "resonance_score": player.resonance_score,
             "presence_moments_count": player.presence_moments_count,
+            "xp": xp,
+            "level": level,
+            "level_title": level_titles[min(level - 1, len(level_titles) - 1)],
+            "level_progress_pct": round((xp % 120) / 120 * 100),
+            "next_level_xp": ((xp // 120) + 1) * 120,
+            "finalized_artifacts": finalized_artifacts,
             "reputation": {
                 "architect": player.rep_architect,
                 "visionary": player.rep_visionary,
@@ -486,6 +618,18 @@ async def get_world_state(
                 "guardian": player.rep_guardian,
             },
         },
+        "spheres": [
+            {
+                "id": s.id,
+                "label": s.label,
+                "tagline": s.tagline,
+                "coming_soon": s.coming_soon,
+                "count": sphere_counts.get(s.id, 0),
+            }
+            for s in INTEREST_SPHERES
+        ],
+        "daily_impulse": daily_impulse,
+        "rewards_preview": rewards_preview,
         "human_roles": [
             {
                 "id": r.id,
@@ -521,13 +665,17 @@ async def get_world_state(
         ],
         "network_stats": {
             "total_chains": len(chains),
-            "awakened_chains": sum(1 for c in chains if c.status == "awakened"),
+            "awakened_chains": awakened_chains,
             "active_chains": sum(1 for c in chains if c.status in ("active", "voting")),
             "dormant_chains": sum(1 for c in chains if c.status == "dormant"),
             "rag_branches": sum(1 for c in chains if c.parent_chain_id is not None),
             "total_energy": round(sum(c.energy_field + c.human_energy_boost for c in chains), 1),
             "ai_agents_online": sum(1 for p in participants if not p.is_human),
             "tactics_learned": len(tactics),
+            "finalized_blocks": finalized_blocks,
+            "pending_blocks": pending_blocks,
+            "awakening_pct": awakening_pct,
+            "awakening_goal_label": "Пробуждение Сезона I",
         },
         "formats": [
             {

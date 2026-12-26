@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Copy, Check, X } from 'lucide-react';
+import { Award, ChevronDown, ChevronRight, Copy, Check, Flame, Sparkles, X } from 'lucide-react';
+import BlockArtifactCard from './BlockArtifactCard.jsx';
 
 function ReputationRadar({ reputation }) {
   const w = 300;
@@ -107,12 +108,24 @@ function ReputationRadar({ reputation }) {
   );
 }
 
-export default function NeuronDrawer({ open, world, onClose, onSelectRole }) {
+export default function NeuronDrawer({ open, world, theme = 'dark', onClose, onSelectRole }) {
   const [copied, setCopied] = useState(false);
   const [showTactics, setShowTactics] = useState(false);
+  const [selectedArtifactKey, setSelectedArtifactKey] = useState(null);
 
   if (!open || !world) return null;
-  const { player, network_stats: stats, human_roles: roles, tactics } = world;
+  const {
+    player,
+    network_stats: stats,
+    human_roles: roles,
+    tactics,
+    daily_impulse: dailyImpulse,
+    rewards_preview: rewardsPreview = [],
+  } = world;
+  const artifacts = player.finalized_artifacts || [];
+  const activeArtifact =
+    artifacts.find((a) => `${a.chain_id}:${a.step_index}:${a.link_hash}` === selectedArtifactKey) ||
+    null;
 
   const copyKey = async () => {
     try {
@@ -139,6 +152,57 @@ export default function NeuronDrawer({ open, world, onClose, onSelectRole }) {
           </button>
         </div>
 
+        {/* Личный и коллективный прогресс */}
+        <div className="card" style={{ padding: '11px 13px', display: 'flex', flexDirection: 'column', gap: 9 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 700 }}>Прогресс нейрона и сети</span>
+            <span className="status-badge status-active" style={{ padding: '2px 8px', fontSize: 11 }}>
+              Ур. {player.level ?? 1} · {player.level_title || 'Искра'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-muted)' }}>
+              <span>Личный опыт</span>
+              <span className="mono">{player.xp ?? 0} / {player.next_level_xp ?? 120} XP</span>
+            </div>
+            <div className="xp-bar-track">
+              <div className="xp-bar-fill" style={{ width: `${player.level_progress_pct ?? 0}%` }} />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-muted)' }}>
+              <span>{stats.awakening_goal_label || 'Пробуждение Сезона I'}</span>
+              <span className="mono">{stats.awakening_pct ?? 0}%</span>
+            </div>
+            <div className="xp-bar-track">
+              <div className="xp-bar-fill sage" style={{ width: `${stats.awakening_pct ?? 0}%` }} />
+            </div>
+          </div>
+
+          {dailyImpulse && (
+            <div className="daily-impulse-card">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Flame size={12} style={{ color: 'var(--amber)' }} />
+                  Импульс дня: {dailyImpulse.title}
+                </span>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--amber)' }}>
+                  {dailyImpulse.progress}/{dailyImpulse.target}
+                </span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-soft)' }}>{dailyImpulse.prompt}</div>
+              <div className="xp-bar-track" style={{ height: 5 }}>
+                <div
+                  className="xp-bar-fill amber"
+                  style={{ width: `${Math.min(100, Math.round(((dailyImpulse.progress || 0) / Math.max(1, dailyImpulse.target || 1)) * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="card" style={{ padding: '8px 10px' }}>
           <ReputationRadar reputation={player.reputation} />
         </div>
@@ -163,10 +227,88 @@ export default function NeuronDrawer({ open, world, onClose, onSelectRole }) {
             </div>
           </div>
           <div className="stat-tile">
-            <div className="stat-tile-label">Энергия поля</div>
-            <div className="stat-tile-val">{Math.round(stats.total_energy)}</div>
+            <div className="stat-tile-label">Блоков 3/3 / Энергия</div>
+            <div className="stat-tile-val">
+              {stats.finalized_blocks ?? 0} · {Math.round(stats.total_energy)}
+            </div>
           </div>
         </div>
+
+        {/* Коллекция артефактов блоков */}
+        <div className="card" style={{ padding: '11px 13px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Sparkles size={13} style={{ color: 'var(--amber)' }} />
+              Коллекция артефактов блоков ({artifacts.length})
+            </span>
+          </div>
+          {artifacts.length === 0 ? (
+            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+              Запечатайте первый блок консенсусом 3/3, чтобы получить уникальный SVG-образ и мелодию.
+            </div>
+          ) : (
+            <>
+              <div className="artifact-list">
+                {artifacts.map((art) => {
+                  const key = `${art.chain_id}:${art.step_index}:${art.link_hash}`;
+                  const isSelected = selectedArtifactKey === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`filter-pill ${isSelected ? 'active' : ''}`}
+                      onClick={() => setSelectedArtifactKey((prev) => (prev === key ? null : key))}
+                      title={`${art.chain_title} · блок #${art.step_index}`}
+                    >
+                      <span className="mono">#{art.step_index}</span>
+                      <span>{art.chain_title.slice(0, 14)}{art.chain_title.length > 14 ? '…' : ''}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {activeArtifact && (
+                <BlockArtifactCard
+                  linkHash={activeArtifact.link_hash}
+                  title={activeArtifact.chain_title}
+                  stepIndex={activeArtifact.step_index}
+                  subtitle={activeArtifact.story_format_label}
+                  theme={theme}
+                  compact
+                />
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Система поощрений и партнёрские награды */}
+        {rewardsPreview.length > 0 && (
+          <div className="card" style={{ padding: '11px 13px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Award size={13} style={{ color: 'var(--primary)' }} />
+              Система поощрений и награды
+            </div>
+            {rewardsPreview.map((tier) => (
+              <div key={tier.id} className={`reward-tier-card ${tier.status}`}>
+                <div className="reward-tier-head">
+                  <span>{tier.title}</span>
+                  <span
+                    className={`status-badge ${
+                      tier.status === 'active'
+                        ? 'status-awakened'
+                        : tier.status === 'planned'
+                          ? 'status-pending'
+                          : 'status-dormant'
+                    }`}
+                    style={{ padding: '1px 7px', fontSize: 10 }}
+                  >
+                    {tier.badge}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{tier.detail}</div>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div>
           <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Активная роль</div>

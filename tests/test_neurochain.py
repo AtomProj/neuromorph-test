@@ -185,7 +185,7 @@ async def test_v05_consensus_arena_and_pgvector_world():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         health = (await client.get("/api/health")).json()
-        assert health["version"] == "0.5.0"
+        assert health["version"] == "0.6.0"
 
         world_res = await client.get("/api/world")
         assert world_res.status_code == 200
@@ -341,3 +341,57 @@ async def test_v05_consensus_arena_and_pgvector_world():
         assert a_data["player"]["impulse_balance"] > w_before["impulse_balance"]
         assert a_data["player"]["resonance_score"] > w_before["resonance_score"]
         assert a_data["player"]["reputation"]["guardian"] > w_before["reputation"]["guardian"]
+
+    from backend.db.engine import engine
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_v06_spheres_artifacts_and_progression():
+    """Проверка v0.6: покрытие форматов сферами, прогресс нейрона, артефакты, импульс дня и уровни наград."""
+    from backend.agents.archetypes import (
+        INTEREST_SPHERES,
+        STORY_FORMATS,
+        STORY_FORMAT_TO_SPHERE,
+    )
+    from backend.db.engine import engine
+
+    assert len(INTEREST_SPHERES) == 6
+    for fmt_id in STORY_FORMATS:
+        assert fmt_id in STORY_FORMAT_TO_SPHERE
+
+    await engine.dispose()
+    try:
+        await init_db()
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.get("/api/world")
+            assert res.status_code == 200
+            world = res.json()
+
+            assert len(world["spheres"]) == 6
+            assert any(s["id"] == "stories" and not s["coming_soon"] for s in world["spheres"])
+            assert any(s["id"] == "visual" and s["coming_soon"] for s in world["spheres"])
+
+            player = world["player"]
+            assert player["level"] >= 1
+            assert player["xp"] >= 0
+            assert player["next_level_xp"] > player["xp"]
+            assert isinstance(player["finalized_artifacts"], list)
+            assert len(player["finalized_artifacts"]) >= 1
+            assert "link_hash" in player["finalized_artifacts"][0]
+
+            stats = world["network_stats"]
+            assert 5 <= stats["awakening_pct"] <= 100
+            assert stats["finalized_blocks"] >= 1
+
+            daily = world["daily_impulse"]
+            assert {"title", "prompt", "progress", "target"} <= set(daily.keys())
+
+            rewards = world["rewards_preview"]
+            assert len(rewards) == 3
+            ozon = next(r for r in rewards if r["id"] == "ozon_cert")
+            assert ozon["status"] == "planned"
+    finally:
+        await engine.dispose()
+

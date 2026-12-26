@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" data-theme="dark">
+<html lang="ru" data-theme="dark" data-bio="biolum">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,6 +15,10 @@
           var saved = localStorage.getItem('neuromorph_theme');
           if (saved === 'light' || saved === 'dark') {
             document.documentElement.setAttribute('data-theme', saved);
+          }
+          var bio = localStorage.getItem('neuromorph_bio');
+          if (bio === 'biolum' || bio === 'amber' || bio === 'flora') {
+            document.documentElement.setAttribute('data-bio', bio);
           }
         } catch (e) {}
       })();

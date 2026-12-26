@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import Topbar from './components/Topbar.jsx';
 import ObsidianGraph from './components/ObsidianGraph.jsx';
@@ -9,12 +9,26 @@ import PresenceModal from './components/PresenceModal.jsx';
 import SparkModal from './components/SparkModal.jsx';
 import ForgeOverlay from './components/ForgeOverlay.jsx';
 
+const BIO_STYLES = [
+  { id: 'biolum', label: 'Биолюминесценция' },
+  { id: 'amber', label: 'Солнечный синапс' },
+  { id: 'flora', label: 'Живой мох' },
+];
+
 export default function App() {
   const [theme, setTheme] = useState(() => {
     try {
       return localStorage.getItem('neuromorph_theme') === 'light' ? 'light' : 'dark';
     } catch {
       return 'dark';
+    }
+  });
+  const [bioStyle, setBioStyle] = useState(() => {
+    try {
+      const saved = localStorage.getItem('neuromorph_bio');
+      return saved === 'amber' || saved === 'flora' ? saved : 'biolum';
+    } catch {
+      return 'biolum';
     }
   });
   const [mode, setMode] = useState('graph'); // 'graph' | 'arena'
@@ -25,12 +39,15 @@ export default function App() {
   const [loadingChain, setLoadingChain] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pulsing, setPulsing] = useState(false);
+  const [togglingPulse, setTogglingPulse] = useState(false);
+  const [pulseWaveSeq, setPulseWaveSeq] = useState(0);
   const [forgeText, setForgeText] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const [presenceChallenge, setPresenceChallenge] = useState(null);
   const [sparkOpen, setSparkOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const lastTicksRef = useRef(0);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -40,6 +57,27 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-bio', bioStyle);
+    try {
+      localStorage.setItem('neuromorph_bio', bioStyle);
+    } catch {
+      // ignore storage errors
+    }
+  }, [bioStyle]);
+
+  useEffect(() => {
+    const awakeningPct = world?.network_stats?.awakening_pct ?? 35;
+    const factor = Math.min(1, Math.max(0.15, awakeningPct / 100));
+    document.documentElement.style.setProperty('--net-energy-factor', String(factor));
+  }, [world?.network_stats?.awakening_pct]);
+
+  useEffect(() => {
+    if (typeof world?.background_pulse?.ticks === 'number') {
+      lastTicksRef.current = world.background_pulse.ticks;
+    }
+  }, [world?.background_pulse?.ticks]);
 
   const addToast = useCallback((text, kind = 'info') => {
     const id = `${Date.now()}_${Math.random()}`;
@@ -71,6 +109,7 @@ export default function App() {
       try {
         const data = await api.getWorld(nextSort);
         setWorld(data);
+        lastTicksRef.current = data.background_pulse?.ticks ?? 0;
         const chains = data.chains || [];
         const pick =
           preferChainId ||
@@ -93,21 +132,51 @@ export default function App() {
     loadWorld('curator');
   }, []);
 
-  const refreshWorldAndChain = async (chainId = selectedChainId) => {
-    try {
-      const data = await api.getWorld(sortBy);
-      setWorld(data);
-      if (chainId) {
-        const detail = await api.getChain(chainId);
-        setActiveChain(detail);
-        setSelectedChainId(chainId);
+  const refreshWorldAndChain = useCallback(
+    async (chainId = selectedChainId) => {
+      try {
+        const data = await api.getWorld(sortBy);
+        setWorld(data);
+        if (chainId) {
+          const detail = await api.getChain(chainId);
+          setActiveChain(detail);
+          setSelectedChainId(chainId);
+        }
+      } catch (err) {
+        addToast(err.message, 'error');
       }
-    } catch (err) {
-      addToast(err.message, 'error');
-    }
-  };
+    },
+    [selectedChainId, sortBy, addToast]
+  );
+
+  // Auto-poll world every 18s while background pulse is enabled
+  useEffect(() => {
+    if (!world?.background_pulse?.enabled) return undefined;
+    const timer = window.setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const data = await api.getWorld(sortBy);
+        const nextTicks = data.background_pulse?.ticks ?? 0;
+        if (nextTicks > lastTicksRef.current) {
+          lastTicksRef.current = nextTicks;
+          setPulseWaveSeq((s) => s + 1);
+        }
+        setWorld(data);
+      } catch {
+        // silent background poll retry on next tick
+      }
+    }, 18000);
+    return () => window.clearInterval(timer);
+  }, [world?.background_pulse?.enabled, sortBy]);
 
   const handleToggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+
+  const handleCycleBioStyle = () => {
+    const idx = BIO_STYLES.findIndex((b) => b.id === bioStyle);
+    const next = BIO_STYLES[(idx + 1) % BIO_STYLES.length];
+    setBioStyle(next.id);
+    addToast(`Стиль нейросети: ${next.label}`, 'info');
+  };
 
   const handleChangeSort = async (nextSort) => {
     setSortBy(nextSort);
@@ -130,17 +199,38 @@ export default function App() {
   };
 
   const handleTogglePulse = async () => {
+    if (togglingPulse) return;
     const next = !(world?.background_pulse?.enabled ?? true);
+    setTogglingPulse(true);
     try {
       const res = await api.togglePulse(next);
       setWorld((prev) => (prev ? { ...prev, background_pulse: res.background_pulse } : prev));
+      addToast(
+        next ? 'Фоновый рост нейросети включён' : 'Фоновый рост нейросети на паузе',
+        next ? 'success' : 'info'
+      );
+      if (next) {
+        setPulseWaveSeq((s) => s + 1);
+        try {
+          const pulseRes = await api.triggerPulse();
+          if (pulseRes?.message) {
+            addToast(pulseRes.message, 'info');
+          }
+          await refreshWorldAndChain();
+        } catch {
+          // keep toggle ON even if optional immediate tick fails
+        }
+      }
     } catch (err) {
       addToast(err.message, 'error');
+    } finally {
+      setTogglingPulse(false);
     }
   };
 
   const handleTriggerPulse = async () => {
     setPulsing(true);
+    setPulseWaveSeq((s) => s + 1);
     try {
       const res = await api.triggerPulse();
       addToast(res.message || 'Фоновый такт выполнен', 'info');
@@ -266,7 +356,12 @@ export default function App() {
     try {
       const res = await api.attestConsensus(chainId, stepIndex, verdict);
       setActiveChain(res.chain);
-      addToast(res.message, verdict === 'approve' ? 'success' : 'info');
+      if (verdict === 'approve') {
+        setPulseWaveSeq((s) => s + 1);
+        addToast('Блок запечатан 3/3 — создан уникальный артефакт!', 'success');
+      } else {
+        addToast(res.message, 'info');
+      }
       const data = await api.getWorld(sortBy);
       setWorld(data);
     } catch (err) {
@@ -384,6 +479,8 @@ export default function App() {
     }
   };
 
+  const bioStyleLabel = BIO_STYLES.find((b) => b.id === bioStyle)?.label || 'Биолюминесценция';
+
   return (
     <div className="app-shell">
       <Topbar
@@ -391,6 +488,9 @@ export default function App() {
         onChangeMode={setMode}
         theme={theme}
         onToggleTheme={handleToggleTheme}
+        bioStyle={bioStyle}
+        bioStyleLabel={bioStyleLabel}
+        onCycleBioStyle={handleCycleBioStyle}
         world={world}
         onOpenDrawer={() => setDrawerOpen(true)}
         onOpenPresence={handleOpenPresence}
@@ -402,6 +502,7 @@ export default function App() {
           <ObsidianGraph
             world={world}
             theme={theme}
+            bioStyle={bioStyle}
             selectedChainId={selectedChainId}
             onSelectChain={loadChain}
             sortBy={sortBy}
@@ -409,9 +510,13 @@ export default function App() {
             onTogglePulse={handleTogglePulse}
             onTriggerPulse={handleTriggerPulse}
             pulsing={pulsing}
+            togglingPulse={togglingPulse}
+            pulseWaveSeq={pulseWaveSeq}
+            onToast={addToast}
           />
           <StoryChamber
             chain={activeChain}
+            theme={theme}
             loading={loadingChain}
             busy={busy}
             onSelectChain={loadChain}
@@ -440,6 +545,7 @@ export default function App() {
       <NeuronDrawer
         open={drawerOpen}
         world={world}
+        theme={theme}
         onClose={() => setDrawerOpen(false)}
         onSelectRole={handleSelectRole}
       />

@@ -13,6 +13,7 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
+import BlockArtifactCard from './BlockArtifactCard.jsx';
 
 const STATUS_LABEL = {
   active: 'Активна',
@@ -29,6 +30,7 @@ const MOVE_KIND_LABEL = {
 
 export default function StoryChamber({
   chain,
+  theme = 'dark',
   loading,
   busy,
   onSelectChain,
@@ -53,6 +55,7 @@ export default function StoryChamber({
   const [moveType, setMoveType] = useState('custom');
   const [repairOpenStep, setRepairOpenStep] = useState(null);
   const [repairType, setRepairType] = useState('hallucination');
+  const [artifactOpenSteps, setArtifactOpenSteps] = useState({});
   const [suspectedSteps, setSuspectedSteps] = useState([]);
   const [bestHumanStep, setBestHumanStep] = useState(0);
   const [voteNote, setVoteNote] = useState('');
@@ -65,6 +68,7 @@ export default function StoryChamber({
   useEffect(() => {
     setEntryIdx(null);
     setRepairOpenStep(null);
+    setArtifactOpenSteps({});
     setMinigame(null);
     setMinigameResult(null);
     setVerifyReport(null);
@@ -311,7 +315,10 @@ export default function StoryChamber({
                           type="button"
                           className="btn btn-primary btn-sm"
                           disabled={busy}
-                          onClick={() => onConsensusAttest(chain.id, link.step_index, 'approve')}
+                          onClick={async () => {
+                            await onConsensusAttest(chain.id, link.step_index, 'approve');
+                            setArtifactOpenSteps((prev) => ({ ...prev, [link.step_index]: true }));
+                          }}
                         >
                           <ShieldCheck size={13} />
                           <span>Подписать 3/3 (Зафиксировать)</span>
@@ -330,42 +337,72 @@ export default function StoryChamber({
                     </div>
                   )}
 
-                  {!chain.revealed && !isPending && !isDisputed && (
+                  {!isPending && !isDisputed && (
                     <div className="link-actions">
                       <div className="link-action-group">
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${link.trusted_by_player ? 'btn-primary' : ''}`}
-                          disabled={busy || link.is_you}
-                          onClick={() => onTrustLink(chain.id, link.step_index)}
-                        >
-                          <Heart size={12} fill={link.trusted_by_player ? 'currentColor' : 'none'} />
-                          <span>{link.trust_count}</span>
-                        </button>
+                        {!chain.revealed && (
+                          <>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${link.trusted_by_player ? 'btn-primary' : ''}`}
+                              disabled={busy || link.is_you}
+                              onClick={() => onTrustLink(chain.id, link.step_index)}
+                            >
+                              <Heart size={12} fill={link.trusted_by_player ? 'currentColor' : 'none'} />
+                              <span>{link.trust_count}</span>
+                            </button>
 
-                        {!link.is_you && !link.is_repaired && (
+                            {!link.is_you && !link.is_repaired && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={busy}
+                                onClick={() =>
+                                  setRepairOpenStep((prev) => (prev === link.step_index ? null : link.step_index))
+                                }
+                              >
+                                <Zap size={12} style={{ color: 'var(--amber)' }} />
+                                <span>Поймать ложь</span>
+                              </button>
+                            )}
+                            {link.is_repaired && (
+                              <span className="status-badge status-awakened" style={{ fontSize: 10.5 }}>
+                                Искажение обезврежено
+                              </span>
+                            )}
+                          </>
+                        )}
+                        {link.crypto?.link_hash && (
                           <button
                             type="button"
-                            className="btn btn-sm"
-                            disabled={busy}
+                            className={`btn btn-sm ${artifactOpenSteps[link.step_index] ? 'btn-primary' : ''}`}
                             onClick={() =>
-                              setRepairOpenStep((prev) => (prev === link.step_index ? null : link.step_index))
+                              setArtifactOpenSteps((prev) => ({
+                                ...prev,
+                                [link.step_index]: !prev[link.step_index],
+                              }))
                             }
                           >
-                            <Zap size={12} style={{ color: 'var(--amber)' }} />
-                            <span>Поймать ложь</span>
+                            <Sparkles size={12} />
+                            <span>Артефакт</span>
                           </button>
-                        )}
-                        {link.is_repaired && (
-                          <span className="status-badge status-awakened" style={{ fontSize: 10.5 }}>
-                            Искажение обезврежено
-                          </span>
                         )}
                       </div>
                       <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
                         {link.crypto?.link_hash?.slice(0, 10)}…
                       </span>
                     </div>
+                  )}
+
+                  {!isPending && !isDisputed && link.crypto?.link_hash && artifactOpenSteps[link.step_index] && (
+                    <BlockArtifactCard
+                      linkHash={link.crypto.link_hash}
+                      title={chain.title}
+                      stepIndex={link.step_index}
+                      subtitle={chain.story_format_label}
+                      theme={theme}
+                      compact
+                    />
                   )}
 
                   {repairOpenStep === link.step_index && (
@@ -870,6 +907,16 @@ export default function StoryChamber({
                       </tbody>
                     </table>
                   </>
+                )}
+
+                {selectedBlock.consensus_status === 'finalized' && selectedBlock.crypto?.link_hash && (
+                  <BlockArtifactCard
+                    linkHash={selectedBlock.crypto.link_hash}
+                    title={chain.title}
+                    stepIndex={selectedBlock.step_index}
+                    subtitle={chain.story_format_label}
+                    theme={theme}
+                  />
                 )}
               </div>
             )}

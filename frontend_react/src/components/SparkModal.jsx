@@ -77,7 +77,7 @@ export default function SparkModal({ open, world, onClose, onCreate, busy }) {
         )}
 
         <form onSubmit={submit}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 160px 92px', gap: 8 }}>
+          <div className="spark-meta-grid">
             <div className="field">
               <label htmlFor="spark-title">Название связи</label>
               <input

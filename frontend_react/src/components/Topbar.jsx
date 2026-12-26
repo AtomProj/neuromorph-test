@@ -4,6 +4,7 @@ import {
   Gamepad2,
   Moon,
   Network,
+  Palette,
   Plus,
   Sparkles,
   Sun,
@@ -15,6 +16,9 @@ export default function Topbar({
   onChangeMode,
   theme,
   onToggleTheme,
+  bioStyle,
+  bioStyleLabel,
+  onCycleBioStyle,
   world,
   onOpenDrawer,
   onOpenPresence,
@@ -32,7 +36,7 @@ export default function Topbar({
             <Brain size={17} strokeWidth={1.9} />
           </div>
           <h1 className="brand-title">NeuroMorph</h1>
-          <span className="brand-ver">v0.5</span>
+          <span className="brand-ver">v0.6</span>
         </div>
 
         <nav className="mode-switch" aria-label="Режим приложения">
@@ -59,6 +63,18 @@ export default function Topbar({
 
       <div className="topbar-right">
         <button
+          id="bio-style-btn"
+          type="button"
+          className="icon-btn bio-btn"
+          data-bio-preview={bioStyle || 'biolum'}
+          onClick={onCycleBioStyle}
+          title={`Стиль нейросети: ${bioStyleLabel || 'Биолюминесценция'} (нажмите для смены)`}
+          aria-label={`Сменить стиль нейросети, текущий: ${bioStyleLabel || 'Биолюминесценция'}`}
+        >
+          <Palette size={15} />
+        </button>
+
+        <button
           id="theme-toggle-btn"
           type="button"
           className="icon-btn"
@@ -77,8 +93,8 @@ export default function Topbar({
           title="Профиль нейрона и репутация"
         >
           <span className="profile-dot" />
-          <span>{activeRoleLabel}</span>
-          <span className="chip-sep">·</span>
+          <span className="profile-role-text">{activeRoleLabel}</span>
+          <span className="chip-sep profile-role-text">·</span>
           <span className="chip-val amber">
             <Zap size={12} />
             {player ? player.impulse_balance.toFixed(1) : '—'}
