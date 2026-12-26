@@ -267,6 +267,9 @@ class EchoCapsule(Base):
     chosen_response_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     human_triumph: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     real_step_commitment: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    future_echo_done: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    future_echo_reflection: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    future_echo_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     created_bridge_chain_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
     embedding: Mapped[list[float] | None] = mapped_column(

@@ -46,6 +46,7 @@ export default function StoryChamber({
   onSolveMinigame,
   onVerifyChain,
   onTamperTest,
+  onDefendInArena,
 }) {
   const [tab, setTab] = useState('play');
   const [entryIdx, setEntryIdx] = useState(null);
@@ -155,6 +156,18 @@ export default function StoryChamber({
           <span>Звеньев: {chain.current_length}/{chain.target_length}</span>
           <span>Целостность: {Math.round(chain.coherence_score)}%</span>
           <span>Энергия: {Math.round(chain.total_energy)}</span>
+          {onDefendInArena && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ height: 24, padding: '0 8px', fontSize: 11, marginLeft: 'auto' }}
+              onClick={() => onDefendInArena(chain.id)}
+              title="Отправиться в Синапс-Арену и защитить этот узел от ИИ-саботажа"
+            >
+              <ShieldCheck size={12} style={{ color: 'var(--primary)' }} />
+              <span>Защитить на Арене</span>
+            </button>
+          )}
         </div>
       </div>
 

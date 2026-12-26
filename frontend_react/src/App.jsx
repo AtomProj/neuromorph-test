@@ -49,6 +49,13 @@ export default function App() {
   const [presenceChallenge, setPresenceChallenge] = useState(null);
   const [sparkOpen, setSparkOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const [questDismissed, setQuestDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('neuromorph_quest_hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
   const lastTicksRef = useRef(0);
 
   useEffect(() => {
@@ -563,7 +570,49 @@ export default function App() {
     }
   };
 
+  const handleFutureEcho = async (capsuleId, reflection) => {
+    setBusy(true);
+    try {
+      const res = await api.futureEchoCapsule(capsuleId, reflection);
+      setPulseWaveSeq((s) => s + 1);
+      addToast(res.message || 'Эхо из Будущего отправлено!', 'success');
+      await Promise.all([loadEchoState(), refreshWorldAndChain()]);
+      return true;
+    } catch (err) {
+      addToast(err.message, 'error');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDefendInArena = async (chainId) => {
+    if (chainId && chainId !== selectedChainId) {
+      await loadChain(chainId);
+    }
+    setMode('arena');
+  };
+
+  const dismissQuest = () => {
+    setQuestDismissed(true);
+    try {
+      localStorage.setItem('neuromorph_quest_hidden', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const bioStyleLabel = BIO_STYLES.find((b) => b.id === bioStyle)?.label || 'Биолюминесценция';
+
+  const questBlockDone = Boolean(
+    world?.network_stats && (world.network_stats.pending_blocks === 0 || world.network_stats.finalized_blocks >= 10)
+  );
+  const questArenaDone = Boolean(
+    world?.chains?.some((c) => (c.tasks_completed || 0) >= 1)
+  );
+  const questEchoDone = Boolean((world?.network_stats?.sealed_echo_capsules || 0) >= 1);
+  const allQuestsDone = questBlockDone && questArenaDone && questEchoDone;
+  const showQuestRibbon = Boolean(world && !questDismissed && !allQuestsDone);
 
   return (
     <div className="app-shell">
@@ -581,6 +630,48 @@ export default function App() {
         onOpenSpark={() => setSparkOpen(true)}
       />
 
+      {showQuestRibbon && (
+        <div className="quest-ribbon" role="region" aria-label="Живой маршрут новичка">
+          <span className="quest-ribbon-label">Маршрут:</span>
+          <button
+            type="button"
+            className={`quest-step ${questBlockDone ? 'done' : ''}`}
+            onClick={() => {
+              const pendingChain = world?.chains?.find((c) => c.title.includes('Компас')) || world?.chains?.[0];
+              setMode('graph');
+              if (pendingChain) loadChain(pendingChain.id);
+            }}
+          >
+            {questBlockDone ? '✓' : '1.'} Подпиши блок 3/3
+          </button>
+          <span className="quest-arrow">→</span>
+          <button
+            type="button"
+            className={`quest-step ${questArenaDone ? 'done' : ''}`}
+            onClick={() => setMode('arena')}
+          >
+            {questArenaDone ? '✓' : '2.'} Защити узел на Арене
+          </button>
+          <span className="quest-arrow">→</span>
+          <button
+            type="button"
+            className={`quest-step ${questEchoDone ? 'done' : ''}`}
+            onClick={() => setMode('echo')}
+          >
+            {questEchoDone ? '✓' : '3.'} Вскрой капсулу в Эхо-Мосте
+          </button>
+          <button
+            type="button"
+            className="quest-close"
+            onClick={dismissQuest}
+            title="Скрыть подсказку маршрута"
+            aria-label="Скрыть маршрут"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {mode === 'graph' ? (
         <main className="workspace-grid">
           <ObsidianGraph
@@ -596,6 +687,7 @@ export default function App() {
             pulsing={pulsing}
             togglingPulse={togglingPulse}
             pulseWaveSeq={pulseWaveSeq}
+            onOpenEcho={() => setMode('echo')}
             onToast={addToast}
           />
           <StoryChamber
@@ -616,11 +708,13 @@ export default function App() {
             onSolveMinigame={handleSolveMinigame}
             onVerifyChain={handleVerifyChain}
             onTamperTest={handleTamperTest}
+            onDefendInArena={handleDefendInArena}
           />
         </main>
       ) : mode === 'arena' ? (
         <SynapseArena
           theme={theme}
+          bioStyle={bioStyle}
           world={world}
           activeChain={activeChain}
           onCompleteArena={handleCompleteArena}
@@ -636,6 +730,7 @@ export default function App() {
           onRespondCapsule={handleRespondEchoCapsule}
           onResolveCapsule={handleResolveEchoCapsule}
           onForgeBridge={handleForgeParadoxBridge}
+          onFutureEcho={handleFutureEcho}
           onJumpToChain={handleJumpToChain}
         />
       )}

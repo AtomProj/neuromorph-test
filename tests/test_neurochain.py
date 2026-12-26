@@ -185,7 +185,7 @@ async def test_v05_consensus_arena_and_pgvector_world():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         health = (await client.get("/api/health")).json()
-        assert health["version"] == "0.7.0"
+        assert health["version"] == "0.8.0"
 
         world_res = await client.get("/api/world")
         assert world_res.status_code == 200
@@ -503,6 +503,30 @@ async def test_v07_echo_bridge_paradox_and_arena_chain_link():
             assert a_data["boosted_chain"]["id"] == bridge_id
             assert a_data["boosted_chain"]["human_energy_boost"] == energy_before + 8.0
             assert a_data["boosted_chain"]["tasks_completed"] == tasks_before + 1
+
+            # 6. v0.8 «Эхо из Будущего»: подтверждение реального шага + единая галерея артефактов
+            future_res = await client.post(
+                f"/api/echo/capsules/{created['id']}/future-echo",
+                json={"reflection": "Показал прототип другу и получил два ценных совета по делу."},
+            )
+            assert future_res.status_code == 200
+            f_data = future_res.json()
+            assert len(f_data["future_echo_hash"]) == 64
+            assert f_data["capsule"]["future_echo_done"] is True
+            assert "Показал прототип" in f_data["capsule"]["future_echo_reflection"]
+
+            # Повторное подтверждение не допускается (400)
+            dup_res = await client.post(
+                f"/api/echo/capsules/{created['id']}/future-echo",
+                json={"reflection": "Повторная попытка подтверждения реального шага."},
+            )
+            assert dup_res.status_code == 400
+
+            world_after = (await client.get("/api/world")).json()
+            assert world_after["network_stats"]["future_echo_count"] >= 1
+            artifacts = world_after["player"]["finalized_artifacts"]
+            assert any(a.get("kind") == "echo_synthesis" for a in artifacts)
+            assert any(a.get("kind") == "chain_block" for a in artifacts)
     finally:
         await engine.dispose()
 

@@ -93,4 +93,9 @@ export const api = {
     }),
   forgeParadoxBridge: (payload) =>
     request('/api/echo/paradox-bridge', { method: 'POST', body: JSON.stringify(payload) }),
+  futureEchoCapsule: (capsuleId, reflection) =>
+    request(`/api/echo/capsules/${encodeURIComponent(capsuleId)}/future-echo`, {
+      method: 'POST',
+      body: JSON.stringify({ reflection }),
+    }),
 };

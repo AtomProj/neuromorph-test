@@ -330,6 +330,9 @@ def serialize_echo_capsule(capsule: EchoCapsule, player_id: str) -> dict[str, An
         "chosen_response_id": capsule.chosen_response_id,
         "human_triumph": capsule.human_triumph,
         "real_step_commitment": capsule.real_step_commitment,
+        "future_echo_done": getattr(capsule, "future_echo_done", False),
+        "future_echo_reflection": getattr(capsule, "future_echo_reflection", ""),
+        "future_echo_hash": getattr(capsule, "future_echo_hash", ""),
         "created_bridge_chain_id": capsule.created_bridge_chain_id,
         "responses": responses_out,
         "created_at": capsule.created_at.isoformat() if capsule.created_at else None,
@@ -443,6 +446,7 @@ async def list_echo_state(db: AsyncSession) -> dict[str, Any]:
             "open_capsules": sum(1 for c in serialized if c["status"] == "open"),
             "sealed_capsules": sum(1 for c in serialized if c["status"] == "sealed"),
             "human_triumphs": sum(1 for c in serialized if c["human_triumph"] is True),
+            "future_echo_count": sum(1 for c in serialized if c["future_echo_done"] is True),
         },
     }
 
@@ -772,3 +776,63 @@ async def forge_paradox_bridge(
         "title": bridge.title,
         "message": f"Создан узел-мост «{bridge.title}» на Obsidian-графе! (+3.0 ⚡, +14 ✦)",
     }
+
+
+async def confirm_future_echo(
+    db: AsyncSession,
+    *,
+    capsule_id: str,
+    reflection: str,
+) -> dict[str, Any]:
+    """Фаза 2 Эхо-Моста («Эхо из Будущего»): подтверждает реальный шаг и отправляет слепую благодарность помощнику."""
+    player = await ensure_bootstrap_world(db)
+    capsule = (
+        await db.execute(
+            select(EchoCapsule)
+            .options(selectinload(EchoCapsule.responses))
+            .where(EchoCapsule.id == capsule_id)
+        )
+    ).scalar_one_or_none()
+    if not capsule:
+        raise KeyError("Капсула не найдена")
+    if capsule.status != "sealed":
+        raise ValueError("Сначала вскройте и запечатайте капсулу, прежде чем отправлять Эхо из Будущего.")
+    if capsule.future_echo_done:
+        raise ValueError("Эхо из Будущего для этой капсулы уже зафиксировано.")
+
+    clean_reflection = reflection.strip()
+    if len(clean_reflection) < 8:
+        raise ValueError("Опишите коротко (от 8 символов), что именно удалось сделать в реальности.")
+
+    future_hash = hashlib.sha256(
+        f"FUTURE_ECHO_V1|{capsule.id}|{capsule.synthesis_hash}|{clean_reflection}".encode("utf-8")
+    ).hexdigest()
+
+    capsule.future_echo_done = True
+    capsule.future_echo_reflection = clean_reflection
+    capsule.future_echo_hash = future_hash
+
+    player.presence_moments_count = (player.presence_moments_count or 0) + 1
+    player.impulse_balance = round((player.impulse_balance or 0.0) + 3.5, 2)
+    player.resonance_score = round((player.resonance_score or 0.0) + 16.0, 2)
+    player.rep_catalyst = round((player.rep_catalyst or 1.0) + 0.5, 2)
+    player.rep_visionary = round((player.rep_visionary or 1.0) + 0.4, 2)
+    await db.commit()
+
+    refreshed = (
+        await db.execute(
+            select(EchoCapsule)
+            .options(selectinload(EchoCapsule.responses))
+            .where(EchoCapsule.id == capsule.id)
+        )
+    ).scalar_one()
+
+    return {
+        "capsule": serialize_echo_capsule(refreshed, player.id),
+        "future_echo_hash": future_hash,
+        "message": (
+            "Эхо из Будущего отправлено невидимому помощнику! Реальный шаг запечатан "
+            "(+3.5 ⚡, +16 ✦, +1 Вкус Настоящего)."
+        ),
+    }
+

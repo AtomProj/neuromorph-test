@@ -23,6 +23,7 @@ export default function EchoBridge({
   onRespondCapsule,
   onResolveCapsule,
   onForgeBridge,
+  onFutureEcho,
   onJumpToChain,
 }) {
   const capsules = echoState?.capsules || [];
@@ -32,6 +33,7 @@ export default function EchoBridge({
     open_capsules: 0,
     sealed_capsules: 0,
     human_triumphs: 0,
+    future_echo_count: 0,
   };
 
   const [subTab, setSubTab] = useState('capsules'); // 'capsules' | 'paradox'
@@ -53,6 +55,9 @@ export default function EchoBridge({
   const [chosenRespId, setChosenRespId] = useState('');
   const [suspectedAiIds, setSuspectedAiIds] = useState([]);
   const [commitment, setCommitment] = useState('');
+
+  // Phase 2: Future Echo reflection state
+  const [futureReflection, setFutureReflection] = useState('');
 
   // Paradox Synthesizer state
   const [selectedPairId, setSelectedPairId] = useState(null);
@@ -81,6 +86,7 @@ export default function EchoBridge({
     setChosenRespId('');
     setSuspectedAiIds([]);
     setCommitment('');
+    setFutureReflection('');
     setHelpOpen(false);
   }, [activeCapsule?.id]);
 
@@ -483,6 +489,58 @@ export default function EchoBridge({
                         theme={theme}
                       />
                     )}
+
+                    {/* Фаза 2: Эхо из Будущего — подтверждение реального шага */}
+                    <div className="future-echo-box">
+                      {activeCapsule.future_echo_done ? (
+                        <>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: 12.5, color: 'var(--amber)' }}>
+                              ✦ Эхо из Будущего доставлено невидимому помощнику
+                            </strong>
+                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                              #{activeCapsule.future_echo_hash?.slice(0, 10)}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--ink-soft)', marginTop: 4 }}>
+                            «{activeCapsule.future_echo_reflection}»
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 4 }}>
+                            Эхо из Будущего — реальный шаг сделан?
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 8 }}>
+                            Когда сделаете шаг в реальности, опишите коротко результат — невидимый помощник получит криптографическую благодарность без раскрытия имён (+3.5 ⚡, +1 Вкус Настоящего).
+                          </div>
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                            <input
+                              id="future-echo-input"
+                              className="input"
+                              style={{ flex: '1 1 220px' }}
+                              value={futureReflection}
+                              onChange={(e) => setFutureReflection(e.target.value)}
+                              placeholder="Что реально получилось сделать? (от 8 символов)"
+                            />
+                            <button
+                              id="future-echo-btn"
+                              type="button"
+                              className="btn btn-amber btn-sm"
+                              disabled={busy || futureReflection.trim().length < 8}
+                              onClick={async () => {
+                                if (!onFutureEcho) return;
+                                const ok = await onFutureEcho(activeCapsule.id, futureReflection.trim());
+                                if (ok) setFutureReflection('');
+                              }}
+                            >
+                              <Sparkles size={13} />
+                              <span>Отправить Эхо</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

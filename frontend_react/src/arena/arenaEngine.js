@@ -392,7 +392,91 @@ export function getInspectResponse(npc, state = null) {
   return line;
 }
 
-export function getPalette(theme) {
+export function getPalette(theme, bioStyle = 'biolum') {
+  if (bioStyle === 'amber') {
+    if (theme === 'light') {
+      return {
+        voidBg: '#e7ddc9',
+        corridorOuter: '#cfbda0',
+        corridorInner: '#f7f0e2',
+        chamberShadow: 'rgba(42, 32, 18, 0.12)',
+        chamberFill: '#fdf8ee',
+        chamberRim: '#bea985',
+        primary: '#b4690e',
+        amber: '#0d7a69',
+        sage: '#2d7a47',
+        coral: '#c43f35',
+        ink: '#231b10',
+        inkMuted: '#6a5d48',
+        minimapBg: 'rgba(252, 248, 240, 0.88)',
+        vignette: 'rgba(231, 221, 201, 0.35)',
+        fogTint: 'rgba(196, 63, 53, 0.22)',
+        bubbleBg: '#fffdf7',
+        bubbleInk: '#231b10',
+      };
+    }
+    return {
+      voidBg: '#100c08',
+      corridorOuter: '#35291a',
+      corridorInner: '#211a11',
+      chamberShadow: 'rgba(0, 0, 0, 0.5)',
+      chamberFill: '#241d13',
+      chamberRim: '#4f3e26',
+      primary: '#eab04d',
+      amber: '#4ec9b0',
+      sage: '#7bc883',
+      coral: '#ee6f63',
+      ink: '#f6efe3',
+      inkMuted: '#9a8d79',
+      minimapBg: 'rgba(21, 17, 11, 0.86)',
+      vignette: 'rgba(12, 9, 5, 0.56)',
+      fogTint: 'rgba(238, 111, 99, 0.22)',
+      bubbleBg: '#2b2216',
+      bubbleInk: '#f6efe3',
+    };
+  }
+  if (bioStyle === 'flora') {
+    if (theme === 'light') {
+      return {
+        voidBg: '#d8e3d5',
+        corridorOuter: '#b7cab3',
+        corridorInner: '#eff5ed',
+        chamberShadow: 'rgba(20, 38, 29, 0.12)',
+        chamberFill: '#f9fcf8',
+        chamberRim: '#9db699',
+        primary: '#1d7c54',
+        amber: '#b2671d',
+        sage: '#12737c',
+        coral: '#c43f35',
+        ink: '#14261d',
+        inkMuted: '#536c5e',
+        minimapBg: 'rgba(247, 250, 246, 0.88)',
+        vignette: 'rgba(216, 227, 213, 0.35)',
+        fogTint: 'rgba(196, 63, 53, 0.22)',
+        bubbleBg: '#fcfffb',
+        bubbleInk: '#14261d',
+      };
+    }
+    return {
+      voidBg: '#050e0a',
+      corridorOuter: '#173628',
+      corridorInner: '#0d2219',
+      chamberShadow: 'rgba(0, 0, 0, 0.48)',
+      chamberFill: '#10281e',
+      chamberRim: '#285742',
+      primary: '#58d69a',
+      amber: '#e8a863',
+      sage: '#4ec2c6',
+      coral: '#ee6f63',
+      ink: '#ecf5ef',
+      inkMuted: '#7e9a8a',
+      minimapBg: 'rgba(8, 21, 16, 0.84)',
+      vignette: 'rgba(4, 11, 8, 0.56)',
+      fogTint: 'rgba(238, 111, 99, 0.22)',
+      bubbleBg: '#132e23',
+      bubbleInk: '#ecf5ef',
+    };
+  }
   if (theme === 'light') {
     return {
       voidBg: '#e2dac8',
@@ -743,8 +827,8 @@ export function computeArenaTransform(width, height, state) {
   return { zoom, camX, camY, originX: width / 2, originY: height / 2 - 4, overviewMode };
 }
 
-export function renderArena(ctx, width, height, state, theme) {
-  const pal = getPalette(theme);
+export function renderArena(ctx, width, height, state, theme, bioStyle = 'biolum') {
+  const pal = getPalette(theme, bioStyle);
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = pal.voidBg;
   ctx.fillRect(0, 0, width, height);

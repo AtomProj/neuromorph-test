@@ -29,6 +29,7 @@ from backend.db.engine import AsyncSessionLocal, get_db, init_db
 from backend.db.models import BotTactic, ChainLink, EchoCapsule, Participant, StoryChain
 from backend.services.echo_bridge_service import (
     add_echo_response,
+    confirm_future_echo,
     create_echo_capsule,
     ensure_seed_echo_capsules,
     forge_paradox_bridge,
@@ -109,8 +110,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="NeuroMorph API",
-    description="Живая органическая нейросеть: Obsidian-граф, консенсус 3/3, тактическая Синапс-Арена, Эхо-Мост и pgvector RAG",
-    version="0.7.0",
+    description="Живая органическая нейросеть: Obsidian-граф, консенсус 3/3, тактическая Синапс-Арена, Эхо-Мост (Фаза 2) и pgvector RAG",
+    version="0.8.0",
     lifespan=lifespan,
 )
 
@@ -169,6 +170,10 @@ class ForgeParadoxBridgeRequest(BaseModel):
     synthesis_title: str = Field(..., min_length=3, max_length=160)
     synthesis_content: str = Field(..., min_length=20, max_length=3500)
     real_step_law: str = Field(default="", max_length=280)
+
+
+class FutureEchoRequest(BaseModel):
+    reflection: str = Field(..., min_length=8, max_length=1200)
 
 
 class CreateSparkRequest(BaseModel):
@@ -419,7 +424,7 @@ async def health_check():
     return {
         "status": "alive",
         "app": settings.app_name,
-        "version": "0.7.0",
+        "version": "0.8.0",
         "llm_mode": settings.llm_mode,
         "epoch_id": settings.epoch_id,
     }
@@ -537,6 +542,7 @@ async def get_world_state(
                         (
                             sort_key,
                             {
+                                "kind": "chain_block",
                                 "chain_id": c.id,
                                 "chain_title": c.title,
                                 "step_index": l.step_index,
@@ -550,13 +556,34 @@ async def get_world_state(
                     )
             elif c_status == "pending_consensus":
                 pending_blocks += 1
-    artifact_candidates.sort(key=lambda item: -item[0])
-    finalized_artifacts = [item[1] for item in artifact_candidates[:12]]
 
-    echo_statuses = (await db.execute(select(EchoCapsule.status))).scalars().all()
-    total_echo_capsules = len(echo_statuses)
-    sealed_echo_capsules = sum(1 for st in echo_statuses if st == "sealed")
+    echo_rows = (await db.execute(select(EchoCapsule))).scalars().all()
+    total_echo_capsules = len(echo_rows)
+    sealed_echo_capsules = sum(1 for ec in echo_rows if ec.status == "sealed")
+    future_echo_count = sum(1 for ec in echo_rows if getattr(ec, "future_echo_done", False))
     sphere_counts["aid"] = sphere_counts.get("aid", 0) + total_echo_capsules
+
+    for ec in echo_rows:
+        if ec.status == "sealed" and ec.synthesis_hash:
+            artifact_candidates.append(
+                (
+                    25000 + (5000 if getattr(ec, "future_echo_done", False) else 0),
+                    {
+                        "kind": "echo_synthesis",
+                        "chain_id": ec.id,
+                        "chain_title": ec.title,
+                        "step_index": 0,
+                        "link_hash": ec.synthesis_hash,
+                        "story_format_label": "Эхо-Синтез",
+                        "sphere_id": ec.sphere_id,
+                        "mask_label": "Эхо-Мост",
+                        "is_you": True,
+                    },
+                )
+            )
+
+    artifact_candidates.sort(key=lambda item: -item[0])
+    finalized_artifacts = [item[1] for item in artifact_candidates[:14]]
 
     awakened_chains = sum(1 for c in chains if c.status == "awakened")
     awakening_pct = max(
@@ -568,6 +595,7 @@ async def get_world_state(
                     (awakened_chains * 20)
                     + (finalized_blocks * 4)
                     + (sealed_echo_capsules * 8)
+                    + (future_echo_count * 10)
                     + ((player.presence_moments_count or 0) * 6)
                 )
                 / 1.4
@@ -728,6 +756,7 @@ async def get_world_state(
             "pending_blocks": pending_blocks,
             "total_echo_capsules": total_echo_capsules,
             "sealed_echo_capsules": sealed_echo_capsules,
+            "future_echo_count": future_echo_count,
             "awakening_pct": awakening_pct,
             "awakening_goal_label": "Пробуждение Сезона I",
         },
@@ -1177,4 +1206,23 @@ async def api_forge_paradox_bridge(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/echo/capsules/{capsule_id}/future-echo")
+async def api_future_echo_capsule(
+    capsule_id: str,
+    payload: FutureEchoRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await confirm_future_echo(
+            db,
+            capsule_id=capsule_id,
+            reflection=payload.reflection,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 

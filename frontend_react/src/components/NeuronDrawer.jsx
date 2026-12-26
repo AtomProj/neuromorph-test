@@ -258,9 +258,13 @@ export default function NeuronDrawer({ open, world, theme = 'dark', onClose, onS
                       type="button"
                       className={`filter-pill ${isSelected ? 'active' : ''}`}
                       onClick={() => setSelectedArtifactKey((prev) => (prev === key ? null : key))}
-                      title={`${art.chain_title} · блок #${art.step_index}`}
+                      title={
+                        art.kind === 'echo_synthesis'
+                          ? `Эхо-Синтез · ${art.chain_title}`
+                          : `${art.chain_title} · блок #${art.step_index}`
+                      }
                     >
-                      <span className="mono">#{art.step_index}</span>
+                      <span className="mono">{art.kind === 'echo_synthesis' ? '✦ Эхо' : `#${art.step_index}`}</span>
                       <span>{art.chain_title.slice(0, 14)}{art.chain_title.length > 14 ? '…' : ''}</span>
                     </button>
                   );

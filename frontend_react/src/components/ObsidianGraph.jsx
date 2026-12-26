@@ -165,6 +165,7 @@ export default function ObsidianGraph({
   pulsing,
   togglingPulse = false,
   pulseWaveSeq = 0,
+  onOpenEcho,
   onToast,
 }) {
   const wrapRef = useRef(null);
@@ -176,6 +177,7 @@ export default function ObsidianGraph({
   const prevWaveSeqRef = useRef(pulseWaveSeq);
 
   const [search, setSearch] = useState('');
+  const [filterTab, setFilterTab] = useState('spheres'); // 'spheres' | 'chars'
   const [sphereFilter, setSphereFilter] = useState('all');
   const [charFilter, setCharFilter] = useState('all');
   const [isolate, setIsolate] = useState(false);
@@ -858,55 +860,95 @@ export default function ObsidianGraph({
         </div>
       </div>
 
-      {spheres.length > 0 && (
-        <div className="sphere-bar" role="tablist" aria-label="Сферы интересов">
+      <div className="graph-filter-strip" aria-label="Фильтры графа">
+        <div className="filter-mode-toggle" role="tablist" aria-label="Тип фильтра">
           <button
             type="button"
             role="tab"
-            aria-selected={sphereFilter === 'all'}
-            className={`filter-pill ${sphereFilter === 'all' ? 'active' : ''}`}
-            onClick={() => setSphereFilter('all')}
+            aria-selected={filterTab === 'spheres'}
+            className={`filter-mode-btn ${filterTab === 'spheres' ? 'active' : ''}`}
+            onClick={() => setFilterTab('spheres')}
           >
-            <span>Все сферы</span>
-            <span className="filter-count">{world?.chains?.length ?? 0}</span>
+            Сферы{sphereFilter !== 'all' ? ' •' : ''}
           </button>
-          {spheres.map((s) => (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filterTab === 'chars'}
+            className={`filter-mode-btn ${filterTab === 'chars' ? 'active' : ''}`}
+            onClick={() => setFilterTab('chars')}
+          >
+            Участники{charFilter !== 'all' ? ' •' : ''}
+          </button>
+        </div>
+
+        {filterTab === 'spheres' ? (
+          <div className="sphere-bar" role="tablist" aria-label="Сферы интересов">
             <button
-              key={s.id}
               type="button"
               role="tab"
-              aria-selected={!s.coming_soon && sphereFilter === s.id}
-              className={`filter-pill ${s.coming_soon ? 'coming-soon' : sphereFilter === s.id ? 'active' : ''}`}
-              title={s.coming_soon ? `${s.tagline} (скоро)` : s.tagline}
-              onClick={() => {
-                if (s.coming_soon) {
-                  onToast?.(`Сфера «${s.label}»: ${s.tagline} (модуль Фазы 2)`, 'info');
-                } else {
-                  setSphereFilter((prev) => (prev === s.id ? 'all' : s.id));
-                }
-              }}
+              aria-selected={sphereFilter === 'all'}
+              className={`filter-pill ${sphereFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setSphereFilter('all')}
             >
-              <span>{s.label}</span>
-              <span className="filter-count">{s.coming_soon ? 'скоро' : s.count}</span>
+              <span>Все</span>
+              <span className="filter-count">{world?.chains?.length ?? 0}</span>
             </button>
-          ))}
-        </div>
-      )}
+            {spheres.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                role="tab"
+                aria-selected={!s.coming_soon && sphereFilter === s.id}
+                className={`filter-pill ${s.coming_soon ? 'coming-soon' : sphereFilter === s.id ? 'active' : ''}`}
+                title={s.coming_soon ? `${s.tagline} (скоро)` : s.tagline}
+                onClick={() => {
+                  if (s.coming_soon) {
+                    onToast?.(`Сфера «${s.label}»: ${s.tagline} (модуль Фазы 2)`, 'info');
+                  } else if (s.id === 'aid' && onOpenEcho) {
+                    onOpenEcho();
+                  } else {
+                    setSphereFilter((prev) => (prev === s.id ? 'all' : s.id));
+                  }
+                }}
+              >
+                <span>{s.label}</span>
+                <span className="filter-count">{s.coming_soon ? 'скоро' : s.count}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="char-filter-bar" role="tablist" aria-label="Фильтр по участникам">
+            {filters.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={charFilter === f.id}
+                className={`filter-pill ${charFilter === f.id ? 'active' : ''}`}
+                onClick={() => setCharFilter(f.id)}
+              >
+                <span>{f.label}</span>
+                <span className="filter-count">{f.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
-      <div className="char-filter-bar" role="tablist" aria-label="Фильтр по участникам">
-        {filters.map((f) => (
+        {(sphereFilter !== 'all' || charFilter !== 'all' || search.trim()) && (
           <button
-            key={f.id}
             type="button"
-            role="tab"
-            aria-selected={charFilter === f.id}
-            className={`filter-pill ${charFilter === f.id ? 'active' : ''}`}
-            onClick={() => setCharFilter(f.id)}
+            className="filter-pill"
+            onClick={() => {
+              setSphereFilter('all');
+              setCharFilter('all');
+              setSearch('');
+            }}
+            title="Сбросить все фильтры"
           >
-            <span>{f.label}</span>
-            <span className="filter-count">{f.count}</span>
+            Сброс ✕
           </button>
-        ))}
+        )}
       </div>
 
       <div ref={wrapRef} className="graph-canvas-wrap">

@@ -268,6 +268,7 @@ const WITNESS_KIND_LABEL = {
 
 export default function SynapseArena({
   theme,
+  bioStyle = 'biolum',
   world,
   activeChain,
   onCompleteArena,
@@ -283,8 +284,10 @@ export default function SynapseArena({
   );
 
   useEffect(() => {
-    if (!missionChainId && (activeChain?.id || chains[0]?.id)) {
-      setMissionChainId(activeChain?.id || chains[0]?.id);
+    if (activeChain?.id) {
+      setMissionChainId(activeChain.id);
+    } else if (!missionChainId && chains[0]?.id) {
+      setMissionChainId(chains[0].id);
     }
   }, [activeChain?.id, chains, missionChainId]);
 
@@ -297,6 +300,7 @@ export default function SynapseArena({
   const canvasRef = useRef(null);
   const stateRef = useRef(createArenaState(missionChain, playerRole));
   const themeRef = useRef(theme);
+  const bioRef = useRef(bioStyle);
   const modalOpenRef = useRef(false);
   const reportedRef = useRef(false);
 
@@ -325,6 +329,10 @@ export default function SynapseArena({
   useEffect(() => {
     themeRef.current = theme;
   }, [theme]);
+
+  useEffect(() => {
+    bioRef.current = bioStyle;
+  }, [bioStyle]);
 
   useEffect(() => {
     stateRef.current.playerRole = playerRole;
@@ -430,7 +438,7 @@ export default function SynapseArena({
       lastTime = now;
       const s = stateRef.current;
       stepArena(s, dt, modalOpenRef.current);
-      renderArena(ctx, w, h, s, themeRef.current);
+      renderArena(ctx, w, h, s, themeRef.current, bioRef.current);
 
       hudTimer += dt;
       if (hudTimer >= 0.14) {

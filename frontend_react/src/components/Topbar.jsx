@@ -37,7 +37,7 @@ export default function Topbar({
             <Brain size={17} strokeWidth={1.9} />
           </div>
           <h1 className="brand-title">NeuroMorph</h1>
-          <span className="brand-ver">v0.7</span>
+          <span className="brand-ver">v0.8</span>
         </div>
 
         <nav className="mode-switch" aria-label="Режим приложения">
@@ -48,7 +48,8 @@ export default function Topbar({
             onClick={() => onChangeMode('graph')}
           >
             <Network size={14} />
-            <span>Граф и Связи</span>
+            <span className="mode-label-full">Граф и Связи</span>
+            <span className="mode-label-short">Граф</span>
           </button>
           <button
             id="mode-arena-btn"
@@ -57,7 +58,8 @@ export default function Topbar({
             onClick={() => onChangeMode('arena')}
           >
             <Gamepad2 size={14} />
-            <span>Синапс-Арена</span>
+            <span className="mode-label-full">Синапс-Арена</span>
+            <span className="mode-label-short">Арена</span>
           </button>
           <button
             id="mode-echo-btn"
@@ -121,6 +123,7 @@ export default function Topbar({
           type="button"
           className="btn"
           onClick={onOpenPresence}
+          title="Практика «Вкус Настоящего»"
         >
           <span>Настоящее</span>
         </button>
@@ -130,6 +133,7 @@ export default function Topbar({
           type="button"
           className="btn btn-primary"
           onClick={onOpenSpark}
+          title="Зажечь новую искру"
         >
           <Plus size={14} />
           <span>Искра</span>
