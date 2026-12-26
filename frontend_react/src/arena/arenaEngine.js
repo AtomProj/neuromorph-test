@@ -138,15 +138,81 @@ function shuffle(arr) {
   return copy;
 }
 
-export function createArenaState() {
+export const ROLE_ABILITIES = {
+  fantasist: {
+    id: 'fantasist',
+    name: 'Вспышка Интуиции',
+    key: 'Q',
+    cooldown: 16,
+    duration: 9,
+    summary: 'Подсвечивает сектор последней активности ИИ-саботажника на карте.',
+  },
+  navigator: {
+    id: 'navigator',
+    name: 'Карта Следов',
+    key: 'Q',
+    cooldown: 16,
+    duration: 10,
+    summary: 'Отображает реальные траектории всех NPC за 18 с — ложь в алиби видна глазами.',
+  },
+  arbiter: {
+    id: 'arbiter',
+    name: 'Детектор Противоречий',
+    key: 'Q',
+    cooldown: 18,
+    duration: 6,
+    summary: 'Сверяет алиби участников с Журналом Улик и помечает доказанное противоречие.',
+  },
+  ideologist: {
+    id: 'ideologist',
+    name: 'Щит Закона',
+    key: 'Q',
+    cooldown: 18,
+    duration: 12,
+    summary: 'Останавливает потерю Целостности на 12 с и восстанавливает +8% силой Закона цепи.',
+  },
+};
+
+function computeAlibiClaim(npc) {
+  const visited = npc.visitHistory || [];
+  if (npc.role === 'saboteur') {
+    const recent = new Set(visited.slice(-2));
+    const fakePool = CHAMBERS.map((c) => c.name).filter((name) => !recent.has(name));
+    return fakePool[Math.floor(Math.random() * fakePool.length)] || CHAMBERS[0].name;
+  }
+  return visited[visited.length - 1] || npc.lastSeenChamber || CHAMBERS[0].name;
+}
+
+export function recordWitness(state, npc, chamberName, kind = 'sighting') {
+  const sec = Math.max(0, Math.round(state.time));
+  const last = state.witnessLog[0];
+  if (last && last.npcId === npc.id && last.chamber === chamberName && last.kind === kind && sec - last.timeSec < 6) {
+    return false;
+  }
+  state.witnessLog.unshift({
+    id: `${sec}_${npc.id}_${Math.random().toString(36).slice(2, 6)}`,
+    timeSec: sec,
+    npcId: npc.id,
+    npcLabel: npc.label,
+    chamber: chamberName,
+    kind,
+  });
+  if (state.witnessLog.length > 14) {
+    state.witnessLog.length = 14;
+  }
+  return true;
+}
+
+export function createArenaState(missionChain = null, playerRole = 'fantasist') {
   const roles = shuffle(['human', 'saboteur', 'saboteur', 'ai', 'ai']);
   const startChambers = ['garden', 'bridge', 'resonator', 'consensus', 'present'];
+  const safeRole = ROLE_ABILITIES[playerRole] ? playerRole : 'fantasist';
 
   const npcs = AGENT_LABELS.map((label, idx) => {
     const ch = CHAMBER_MAP[startChambers[idx]];
     const role = roles[idx];
     const targetCh = CHAMBERS[Math.floor(Math.random() * CHAMBERS.length)];
-    return {
+    const npc = {
       id: `npc_${idx}`,
       label,
       color: AGENT_COLORS[idx + 1],
@@ -163,11 +229,18 @@ export function createArenaState() {
       bubble: '',
       bubbleTimer: 0,
       lastSeenChamber: ch.name,
-      alibiNote:
-        role === 'saboteur'
-          ? `Замечен возле «${ch.name}», быстро ушёл при сканировании.`
-          : `Спокойно находился рядом с «${ch.name}».`,
+      visitHistory: [ch.name],
+      trail: [{ x: ch.x, y: ch.y }],
+      trailTimer: 0,
+      alibiClaim: ch.name,
+      alibiNote: `Заявляет, что находился в секторе «${ch.name}».`,
+      scanned: false,
+      suspectTag: 'none', // 'none' | 'suspect' | 'clear'
+      contradictionFound: false,
     };
+    npc.alibiClaim = computeAlibiClaim(npc);
+    npc.alibiNote = `Утверждает, что недавно был в секторе «${npc.alibiClaim}».`;
+    return npc;
   });
 
   const spores = Array.from({ length: 42 }, () => ({
@@ -179,6 +252,20 @@ export function createArenaState() {
   }));
 
   return {
+    missionChain: missionChain
+      ? {
+          id: missionChain.id,
+          title: missionChain.title,
+          law: missionChain.primary_law || 'Честный шаг сильнее красивого шаблона.',
+          sphereLabel: missionChain.sphere_label || 'Истории',
+        }
+      : null,
+    playerRole: safeRole,
+    abilityCooldown: 0,
+    abilityActiveTimer: 0,
+    abilityKind: safeRole,
+    intuitionChamberId: null,
+    evidenceCount: 0,
     player: {
       x: 0,
       y: 45,
@@ -215,13 +302,93 @@ export function createArenaState() {
   };
 }
 
-export function getInspectResponse(npc) {
+export function triggerRoleAbility(state) {
+  const spec = ROLE_ABILITIES[state.playerRole] || ROLE_ABILITIES.fantasist;
+  if (state.abilityCooldown > 0) {
+    return {
+      ok: false,
+      message: `Способность «${spec.name}» восстанавливается (${Math.ceil(state.abilityCooldown)} с).`,
+    };
+  }
+  state.abilityCooldown = spec.cooldown;
+  state.abilityActiveTimer = spec.duration;
+  state.abilityKind = spec.id;
+
+  if (spec.id === 'fantasist') {
+    const sab = state.npcs.find((n) => !n.ejected && n.role === 'saboteur');
+    if (sab) {
+      const ch = CHAMBERS.reduce((best, c) =>
+        (sab.x - c.x) ** 2 + (sab.y - c.y) ** 2 < (sab.x - best.x) ** 2 + (sab.y - best.y) ** 2 ? c : best
+      );
+      state.intuitionChamberId = ch.id;
+      recordWitness(state, sab, ch.name, 'intuition');
+      state.evidenceCount += 1;
+      return {
+        ok: true,
+        message: `Вспышка Интуиции: тревожный импульс в секторе «${ch.name}»! (+1 улика)`,
+      };
+    }
+    return { ok: true, message: 'Вспышка Интуиции: саботажников больше не осталось.' };
+  }
+
+  if (spec.id === 'navigator') {
+    state.evidenceCount += 1;
+    return {
+      ok: true,
+      message: 'Карта Следов активна на 10 с: сравните маршруты с алиби в Совете! (+1 улика)',
+    };
+  }
+
+  if (spec.id === 'arbiter') {
+    const sab = state.npcs.find((n) => !n.ejected && n.role === 'saboteur' && !n.contradictionFound);
+    if (sab) {
+      sab.contradictionFound = true;
+      const realRoom = findChamberName(sab.x, sab.y);
+      recordWitness(state, sab, realRoom, 'contradiction');
+      state.evidenceCount += 1;
+      return {
+        ok: true,
+        message: `Детектор Противоречий: ${sab.label} заявляет «${sab.alibiClaim}», но зафиксирован в «${realRoom}»! (+1 улика)`,
+      };
+    }
+    const honest = state.npcs.find((n) => !n.ejected && n.role === 'human');
+    if (honest) {
+      honest.suspectTag = 'clear';
+      return {
+        ok: true,
+        message: `Детектор Противоречий: алиби ${honest.label} полностью совпадает с журналом.`,
+      };
+    }
+    return { ok: true, message: 'Детектор Противоречий: новых расхождений не обнаружено.' };
+  }
+
+  // ideologist
+  state.coherence = Math.min(100, state.coherence + 8);
+  const lawTitle = state.missionChain?.law ? ` («${state.missionChain.law.slice(0, 46)}…»)` : '';
+  return {
+    ok: true,
+    message: `Щит Закона активирован на 12 с${lawTitle}: Целостность +8% и защита от тумана!`,
+  };
+}
+
+export function getInspectResponse(npc, state = null) {
   let pool = NEUTRAL_AI_RESPONSES;
   if (npc.role === 'human') pool = HUMAN_RESPONSES;
   else if (npc.role === 'saboteur') pool = SABOTEUR_AI_RESPONSES;
-  const line = pool[Math.floor(Math.random() * pool.length)];
+  const remark = pool[Math.floor(Math.random() * pool.length)];
+  const claim = npc.alibiClaim || npc.lastSeenChamber || 'Ядро Памяти';
+  const line = `Я был в «${claim}». ${remark}`;
   npc.bubble = line;
-  npc.bubbleTimer = 4.6;
+  npc.bubbleTimer = 5.0;
+  npc.alibiNote = `Утверждает: «${claim}» · Фраза: «${remark}»`;
+  if (state) {
+    const actualRoom = findChamberName(npc.x, npc.y);
+    recordWitness(state, npc, actualRoom, 'scan');
+    if (!npc.scanned) {
+      npc.scanned = true;
+      state.evidenceCount += 1;
+    }
+  }
   return line;
 }
 
@@ -332,6 +499,13 @@ export function stepArena(state, dt, frozen = false) {
   state.camX += (p.x - state.camX) * Math.min(1, clamped * 6);
   state.camY += (p.y - state.camY) * Math.min(1, clamped * 6);
 
+  if (state.abilityCooldown > 0) {
+    state.abilityCooldown = Math.max(0, state.abilityCooldown - clamped);
+  }
+  if (state.abilityActiveTimer > 0) {
+    state.abilityActiveTimer = Math.max(0, state.abilityActiveTimer - clamped);
+  }
+
   // Sabotage timer & coherence drain
   const activeSaboteurs = state.npcs.filter((n) => !n.ejected && n.role === 'saboteur');
   if (activeSaboteurs.length > 0) {
@@ -341,9 +515,19 @@ export function stepArena(state, dt, frozen = false) {
         state.sabotageActive = true;
         const glitchT = state.terminals.find((t) => t.sabotageOnly);
         if (glitchT) glitchT.done = false;
+        // Log whoever was closest to Ядро Памяти when sabotage erupted
+        const closest = [...state.npcs]
+          .filter((n) => !n.ejected)
+          .sort((a, b) => a.x * a.x + a.y * a.y - (b.x * b.x + b.y * b.y))[0];
+        if (closest) {
+          recordWitness(state, closest, findChamberName(closest.x, closest.y), 'sabotage');
+        }
       }
     } else {
-      state.coherence = Math.max(0, state.coherence - clamped * 2.1);
+      const lawShielded = state.abilityKind === 'ideologist' && state.abilityActiveTimer > 0;
+      if (!lawShielded) {
+        state.coherence = Math.max(0, state.coherence - clamped * 2.1);
+      }
       if (state.coherence <= 0) {
         state.finished = true;
         state.won = false;
@@ -351,7 +535,7 @@ export function stepArena(state, dt, frozen = false) {
     }
   }
 
-  // NPC autonomous roaming
+  // NPC autonomous roaming + real deductive trails & witness tracking
   for (const npc of state.npcs) {
     if (npc.ejected) continue;
     if (npc.bubbleTimer > 0) npc.bubbleTimer = Math.max(0, npc.bubbleTimer - clamped);
@@ -368,6 +552,15 @@ export function stepArena(state, dt, frozen = false) {
         npc.targetChamberId = nextCh.id;
         npc.waitTimer = 1.4 + Math.random() * 2.5;
         npc.lastSeenChamber = target.name;
+        if (!npc.visitHistory) npc.visitHistory = [];
+        if (npc.visitHistory[npc.visitHistory.length - 1] !== target.name) {
+          npc.visitHistory.push(target.name);
+          if (npc.visitHistory.length > 5) npc.visitHistory.shift();
+          npc.alibiClaim = computeAlibiClaim(npc);
+          if (!npc.scanned) {
+            npc.alibiNote = `Утверждает, что недавно был в секторе «${npc.alibiClaim}».`;
+          }
+        }
       }
     } else {
       const nSpeed = 78;
@@ -379,10 +572,22 @@ export function stepArena(state, dt, frozen = false) {
       npc.walkPhase += clamped * 8;
     }
 
-    // Track witness log occasionally when player passes near NPC
-    if (Math.hypot(npc.x - p.x, npc.y - p.y) < 160 && Math.random() < 0.015) {
+    // Record breadcrumb trail for Navigator's «Карта Следов» ability
+    npc.trailTimer = (npc.trailTimer || 0) + clamped;
+    if (npc.trailTimer >= 0.45) {
+      npc.trailTimer = 0;
+      if (!npc.trail) npc.trail = [];
+      npc.trail.push({ x: npc.x, y: npc.y });
+      if (npc.trail.length > 36) npc.trail.shift();
+    }
+
+    // Record visual sightings into witnessLog when player observes an NPC nearby
+    if (Math.hypot(npc.x - p.x, npc.y - p.y) < 230) {
       const room = findChamberName(npc.x, npc.y);
       npc.lastSeenChamber = room;
+      if (recordWitness(state, npc, room, 'sighting')) {
+        state.evidenceCount = Math.min(12, state.evidenceCount + 1);
+      }
     }
   }
 
@@ -685,6 +890,51 @@ export function renderArena(ctx, width, height, state, theme) {
     ctx.textAlign = 'center';
     ctx.fillStyle = pal.inkMuted;
     ctx.fillText(c.name, c.x, c.y + c.ry - 18);
+  }
+
+  // Tactical role ability visual overlays
+  if (state.abilityActiveTimer > 0) {
+    if (state.abilityKind === 'navigator') {
+      ctx.save();
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([7, 5]);
+      for (const npc of state.npcs) {
+        if (npc.ejected || !npc.trail || npc.trail.length < 2) continue;
+        ctx.beginPath();
+        ctx.strokeStyle = npc.color;
+        ctx.globalAlpha = 0.65;
+        ctx.moveTo(npc.trail[0].x, npc.trail[0].y);
+        for (let ti = 1; ti < npc.trail.length; ti++) {
+          ctx.lineTo(npc.trail[ti].x, npc.trail[ti].y);
+        }
+        ctx.lineTo(npc.x, npc.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (state.abilityKind === 'fantasist' && state.intuitionChamberId) {
+      const ch = CHAMBER_MAP[state.intuitionChamberId];
+      if (ch) {
+        ctx.save();
+        ctx.strokeStyle = pal.coral;
+        ctx.lineWidth = 3.5;
+        ctx.setLineDash([10, 6]);
+        ctx.globalAlpha = 0.55 + 0.25 * Math.sin(state.time * 5);
+        ctx.beginPath();
+        ctx.ellipse(ch.x, ch.y, ch.rx + 12, ch.ry + 12, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (state.abilityKind === 'ideologist') {
+      const core = CHAMBER_MAP.core;
+      ctx.save();
+      ctx.strokeStyle = pal.sage;
+      ctx.lineWidth = 3.5;
+      ctx.globalAlpha = 0.5 + 0.25 * Math.sin(state.time * 3.5);
+      ctx.beginPath();
+      ctx.ellipse(core.x, core.y, core.rx + 10, core.ry + 10, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   // Click-to-move ripple

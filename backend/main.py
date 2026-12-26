@@ -26,7 +26,15 @@ from backend.agents.archetypes import (
 )
 from backend.config import settings
 from backend.db.engine import AsyncSessionLocal, get_db, init_db
-from backend.db.models import BotTactic, ChainLink, Participant, StoryChain
+from backend.db.models import BotTactic, ChainLink, EchoCapsule, Participant, StoryChain
+from backend.services.echo_bridge_service import (
+    add_echo_response,
+    create_echo_capsule,
+    ensure_seed_echo_capsules,
+    forge_paradox_bridge,
+    list_echo_state,
+    resolve_echo_capsule,
+)
 from backend.services.game_service import (
     advance_single_network_step,
     attempt_join_chain,
@@ -87,6 +95,7 @@ async def lifespan(_app: FastAPI):
     await init_db()
     async with AsyncSessionLocal() as db:
         await ensure_bootstrap_world(db)
+        await ensure_seed_echo_capsules(db)
     task = asyncio.create_task(_background_neural_heartbeat())
     try:
         yield
@@ -100,8 +109,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="NeuroMorph API",
-    description="Живая органическая нейросеть: Obsidian-граф, консенсус 3/3, Синапс-Арена, NeuroChain, pgvector RAG, сферы интересов и артефакты блоков",
-    version="0.6.0",
+    description="Живая органическая нейросеть: Obsidian-граф, консенсус 3/3, тактическая Синапс-Арена, Эхо-Мост и pgvector RAG",
+    version="0.7.0",
     lifespan=lifespan,
 )
 
@@ -132,6 +141,34 @@ class ArenaCompleteRequest(BaseModel):
     tasks_done: int = Field(default=0, ge=0)
     saboteurs_caught: int = Field(default=0, ge=0)
     coherence_left: float = Field(default=100.0, ge=0, le=100)
+    chain_id: str | None = None
+    evidence_collected: int = Field(default=0, ge=0)
+
+
+class CreateEchoCapsuleRequest(BaseModel):
+    title: str = Field(..., min_length=3, max_length=160)
+    dilemma_text: str = Field(..., min_length=15, max_length=2500)
+    desired_real_step: str = Field(default="", max_length=260)
+    sphere_id: str = Field(default="aid")
+
+
+class AddEchoResponseRequest(BaseModel):
+    content: str = Field(..., min_length=12, max_length=2500)
+    real_world_action: str = Field(default="", max_length=260)
+
+
+class ResolveEchoCapsuleRequest(BaseModel):
+    chosen_response_id: str
+    suspected_ai_ids: list[str] = Field(default_factory=list)
+    real_step_commitment: str = Field(default="", max_length=400)
+
+
+class ForgeParadoxBridgeRequest(BaseModel):
+    chain_a_id: str
+    chain_b_id: str
+    synthesis_title: str = Field(..., min_length=3, max_length=160)
+    synthesis_content: str = Field(..., min_length=20, max_length=3500)
+    real_step_law: str = Field(default="", max_length=280)
 
 
 class CreateSparkRequest(BaseModel):
@@ -282,6 +319,10 @@ def serialize_chain(
     sphere_id = STORY_FORMAT_TO_SPHERE.get(chain.story_format, "stories")
     sphere_label = SPHERE_BY_ID[sphere_id].label
     links = sorted(chain.links, key=lambda l: l.step_index) if chain.links else []
+    primary_law = next(
+        (law.strip() for l in links for law in (l.logic_laws or []) if law and law.strip()),
+        fmt.default_law if fmt else "Честный шаг сильнее красивого шаблона.",
+    )
     authored_by_player = any(l.author_id == player.id for l in links)
     player_participated = authored_by_player or bool(chain.joined_by_player)
 
@@ -297,6 +338,7 @@ def serialize_chain(
         "story_format_label": fmt.label if fmt else chain.story_format,
         "sphere_id": sphere_id,
         "sphere_label": sphere_label,
+        "primary_law": primary_law,
         "range_spec": chain.range_spec,
         "target_length": chain.target_length,
         "current_length": len(links),
@@ -377,7 +419,7 @@ async def health_check():
     return {
         "status": "alive",
         "app": settings.app_name,
-        "version": "0.6.0",
+        "version": "0.7.0",
         "llm_mode": settings.llm_mode,
         "epoch_id": settings.epoch_id,
     }
@@ -511,13 +553,23 @@ async def get_world_state(
     artifact_candidates.sort(key=lambda item: -item[0])
     finalized_artifacts = [item[1] for item in artifact_candidates[:12]]
 
+    echo_statuses = (await db.execute(select(EchoCapsule.status))).scalars().all()
+    total_echo_capsules = len(echo_statuses)
+    sealed_echo_capsules = sum(1 for st in echo_statuses if st == "sealed")
+    sphere_counts["aid"] = sphere_counts.get("aid", 0) + total_echo_capsules
+
     awakened_chains = sum(1 for c in chains if c.status == "awakened")
     awakening_pct = max(
         5,
         min(
             100,
             round(
-                ((awakened_chains * 20) + (finalized_blocks * 4) + ((player.presence_moments_count or 0) * 6))
+                (
+                    (awakened_chains * 20)
+                    + (finalized_blocks * 4)
+                    + (sealed_echo_capsules * 8)
+                    + ((player.presence_moments_count or 0) * 6)
+                )
                 / 1.4
             ),
         ),
@@ -674,6 +726,8 @@ async def get_world_state(
             "tactics_learned": len(tactics),
             "finalized_blocks": finalized_blocks,
             "pending_blocks": pending_blocks,
+            "total_echo_capsules": total_echo_capsules,
+            "sealed_echo_capsules": sealed_echo_capsules,
             "awakening_pct": awakening_pct,
             "awakening_goal_label": "Пробуждение Сезона I",
         },
@@ -1025,6 +1079,8 @@ async def api_arena_complete(
         tasks_done=payload.tasks_done,
         saboteurs_caught=payload.saboteurs_caught,
         coherence_left=payload.coherence_left,
+        chain_id=payload.chain_id,
+        evidence_collected=payload.evidence_collected,
     )
 
 
@@ -1040,3 +1096,85 @@ async def api_tamper_test(
         raise HTTPException(status_code=404, detail="Цепочка не найдена") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# --- Новый сервис «Эхо-Мост» (Слепая Взаимопомощь и Парадокс-Синтезатор) ---
+
+
+@app.get("/api/echo/capsules")
+async def api_list_echo_capsules(db: AsyncSession = Depends(get_db)):
+    return await list_echo_state(db)
+
+
+@app.post("/api/echo/capsules")
+async def api_create_echo_capsule(
+    payload: CreateEchoCapsuleRequest, db: AsyncSession = Depends(get_db)
+):
+    capsule = await create_echo_capsule(
+        db,
+        title=payload.title,
+        dilemma_text=payload.dilemma_text,
+        desired_real_step=payload.desired_real_step,
+        sphere_id=payload.sphere_id,
+    )
+    return {"capsule": capsule, "message": f"Слепая капсула «{capsule['title']}» запущена в Эхо-Мост!"}
+
+
+@app.post("/api/echo/capsules/{capsule_id}/respond")
+async def api_respond_echo_capsule(
+    capsule_id: str,
+    payload: AddEchoResponseRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await add_echo_response(
+            db,
+            capsule_id=capsule_id,
+            content=payload.content,
+            real_world_action=payload.real_world_action,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/echo/capsules/{capsule_id}/resolve")
+async def api_resolve_echo_capsule(
+    capsule_id: str,
+    payload: ResolveEchoCapsuleRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await resolve_echo_capsule(
+            db,
+            capsule_id=capsule_id,
+            chosen_response_id=payload.chosen_response_id,
+            suspected_ai_ids=payload.suspected_ai_ids,
+            real_step_commitment=payload.real_step_commitment,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/echo/paradox-bridge")
+async def api_forge_paradox_bridge(
+    payload: ForgeParadoxBridgeRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await forge_paradox_bridge(
+            db,
+            chain_a_id=payload.chain_a_id,
+            chain_b_id=payload.chain_b_id,
+            synthesis_title=payload.synthesis_title,
+            synthesis_content=payload.synthesis_content,
+            real_step_law=payload.real_step_law,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+

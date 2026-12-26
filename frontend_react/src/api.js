@@ -78,4 +78,19 @@ export const api = {
     }),
   completeArena: (payload) =>
     request('/api/arena/complete', { method: 'POST', body: JSON.stringify(payload) }),
+  getEchoState: () => request('/api/echo/capsules'),
+  createEchoCapsule: (payload) =>
+    request('/api/echo/capsules', { method: 'POST', body: JSON.stringify(payload) }),
+  respondEchoCapsule: (capsuleId, payload) =>
+    request(`/api/echo/capsules/${encodeURIComponent(capsuleId)}/respond`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  resolveEchoCapsule: (capsuleId, payload) =>
+    request(`/api/echo/capsules/${encodeURIComponent(capsuleId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  forgeParadoxBridge: (payload) =>
+    request('/api/echo/paradox-bridge', { method: 'POST', body: JSON.stringify(payload) }),
 };

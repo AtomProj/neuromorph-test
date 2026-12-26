@@ -4,6 +4,7 @@ import Topbar from './components/Topbar.jsx';
 import ObsidianGraph from './components/ObsidianGraph.jsx';
 import StoryChamber from './components/StoryChamber.jsx';
 import SynapseArena from './components/SynapseArena.jsx';
+import EchoBridge from './components/EchoBridge.jsx';
 import NeuronDrawer from './components/NeuronDrawer.jsx';
 import PresenceModal from './components/PresenceModal.jsx';
 import SparkModal from './components/SparkModal.jsx';
@@ -31,9 +32,10 @@ export default function App() {
       return 'biolum';
     }
   });
-  const [mode, setMode] = useState('graph'); // 'graph' | 'arena'
+  const [mode, setMode] = useState('graph'); // 'graph' | 'arena' | 'echo'
   const [sortBy, setSortBy] = useState('curator');
   const [world, setWorld] = useState(null);
+  const [echoState, setEchoState] = useState(null);
   const [selectedChainId, setSelectedChainId] = useState(null);
   const [activeChain, setActiveChain] = useState(null);
   const [loadingChain, setLoadingChain] = useState(false);
@@ -128,9 +130,25 @@ export default function App() {
     [sortBy, selectedChainId, addToast]
   );
 
+  const loadEchoState = useCallback(async () => {
+    try {
+      const data = await api.getEchoState();
+      setEchoState(data);
+    } catch (err) {
+      addToast(err.message, 'error');
+    }
+  }, [addToast]);
+
   useEffect(() => {
     loadWorld('curator');
+    loadEchoState();
   }, []);
+
+  useEffect(() => {
+    if (mode === 'echo') {
+      loadEchoState();
+    }
+  }, [mode, loadEchoState]);
 
   const refreshWorldAndChain = useCallback(
     async (chainId = selectedChainId) => {
@@ -470,12 +488,78 @@ export default function App() {
     try {
       const res = await api.completeArena(payload);
       addToast(res.message, payload.won ? 'success' : 'info');
-      const data = await api.getWorld(sortBy);
-      setWorld(data);
+      await refreshWorldAndChain(payload.chain_id || selectedChainId);
       return res;
     } catch (err) {
       addToast(err.message, 'error');
       return null;
+    }
+  };
+
+  const handleJumpToChain = async (chainId) => {
+    if (!chainId) return;
+    setMode('graph');
+    await loadChain(chainId);
+  };
+
+  const handleCreateEchoCapsule = async (payload) => {
+    setBusy(true);
+    try {
+      const res = await api.createEchoCapsule(payload);
+      addToast(res.message || 'Слепая капсула создана', 'success');
+      await Promise.all([loadEchoState(), refreshWorldAndChain()]);
+      return res.capsule;
+    } catch (err) {
+      addToast(err.message, 'error');
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRespondEchoCapsule = async (capsuleId, payload) => {
+    setBusy(true);
+    try {
+      const res = await api.respondEchoCapsule(capsuleId, payload);
+      addToast(res.message || 'Отклик подписан и добавлен', 'success');
+      await Promise.all([loadEchoState(), refreshWorldAndChain()]);
+      return true;
+    } catch (err) {
+      addToast(err.message, 'error');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolveEchoCapsule = async (capsuleId, payload) => {
+    setBusy(true);
+    try {
+      const res = await api.resolveEchoCapsule(capsuleId, payload);
+      setPulseWaveSeq((s) => s + 1);
+      addToast(res.message, res.human_triumph ? 'success' : 'info');
+      await Promise.all([loadEchoState(), refreshWorldAndChain()]);
+      return res;
+    } catch (err) {
+      addToast(err.message, 'error');
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgeParadoxBridge = async (payload) => {
+    setForgeText('Сплавляю два Закона в новый узел-мост на Obsidian-графе…');
+    try {
+      const res = await api.forgeParadoxBridge(payload);
+      setPulseWaveSeq((s) => s + 1);
+      addToast(res.message, 'success');
+      setMode('graph');
+      await Promise.all([refreshWorldAndChain(res.bridge_chain_id), loadEchoState()]);
+    } catch (err) {
+      addToast(err.message, 'error');
+    } finally {
+      setForgeText('');
     }
   };
 
@@ -534,11 +618,25 @@ export default function App() {
             onTamperTest={handleTamperTest}
           />
         </main>
-      ) : (
+      ) : mode === 'arena' ? (
         <SynapseArena
           theme={theme}
+          world={world}
+          activeChain={activeChain}
           onCompleteArena={handleCompleteArena}
+          onJumpToChain={handleJumpToChain}
           onToast={addToast}
+        />
+      ) : (
+        <EchoBridge
+          echoState={echoState}
+          theme={theme}
+          busy={busy}
+          onCreateCapsule={handleCreateEchoCapsule}
+          onRespondCapsule={handleRespondEchoCapsule}
+          onResolveCapsule={handleResolveEchoCapsule}
+          onForgeBridge={handleForgeParadoxBridge}
+          onJumpToChain={handleJumpToChain}
         />
       )}
 

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Brain,
   Gamepad2,
+  HeartHandshake,
   Moon,
   Network,
   Palette,
@@ -36,7 +37,7 @@ export default function Topbar({
             <Brain size={17} strokeWidth={1.9} />
           </div>
           <h1 className="brand-title">NeuroMorph</h1>
-          <span className="brand-ver">v0.6</span>
+          <span className="brand-ver">v0.7</span>
         </div>
 
         <nav className="mode-switch" aria-label="Режим приложения">
@@ -57,6 +58,15 @@ export default function Topbar({
           >
             <Gamepad2 size={14} />
             <span>Синапс-Арена</span>
+          </button>
+          <button
+            id="mode-echo-btn"
+            type="button"
+            className={`mode-btn ${mode === 'echo' ? 'active' : ''}`}
+            onClick={() => onChangeMode('echo')}
+          >
+            <HeartHandshake size={14} />
+            <span>Эхо-Мост</span>
           </button>
         </nav>
       </div>

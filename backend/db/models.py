@@ -241,3 +241,73 @@ class BotTactic(Base):
         Vector(settings.embedding_dim), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EchoCapsule(Base):
+    """Слепая капсула намерения и взаимопомощи в сервисе «Эхо-Мост»."""
+
+    __tablename__ = "echo_capsules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    author_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("participants.id"), nullable=False
+    )
+    author_ephemeral_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    sphere_id: Mapped[str] = mapped_column(String(32), default="aid", nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    dilemma_text: Mapped[str] = mapped_column(Text, nullable=False)
+    desired_real_step: Mapped[str] = mapped_column(String(260), default="", nullable=False)
+
+    # open | sealed
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False, index=True)
+    rag_anchor_chains: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    synthesis_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    chosen_response_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    human_triumph: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    real_step_commitment: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_bridge_chain_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(settings.embedding_dim), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    responses: Mapped[list[EchoResponse]] = relationship(
+        "EchoResponse",
+        back_populates="capsule",
+        cascade="all, delete-orphan",
+        order_by="EchoResponse.created_at",
+    )
+
+
+class EchoResponse(Base):
+    """Слепой криптографически подписанный отклик (живой человек или замаскированный ИИ-трюк)."""
+
+    __tablename__ = "echo_responses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    capsule_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("echo_capsules.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("participants.id"), nullable=False
+    )
+    author_ephemeral_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    mask_label: Mapped[str] = mapped_column(String(40), nullable=False)
+
+    is_ai_disguised: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    ai_trick_type: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    ai_trick_explanation: Mapped[str] = mapped_column(Text, default="", nullable=False)
+
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    real_world_action: Mapped[str] = mapped_column(String(260), default="", nullable=False)
+    signature_hex: Mapped[str] = mapped_column(String(128), nullable=False)
+
+    selected_as_best: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    flagged_as_ai: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    capsule: Mapped[EchoCapsule] = relationship("EchoCapsule", back_populates="responses")
+

@@ -1978,6 +1978,151 @@ button {
   font-weight: 700;
 }
 
+/* Arena v0.7 Tactical Ability & Evidence Log */
+.arena-ability-btn.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.arena-witness-log {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.witness-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+/* Echo-Bridge (Эхо-Мост) Service View */
+.echo-root {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 14px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.echo-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.echo-header-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.echo-kpis {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.echo-grid,
+.paradox-grid {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 0.72fr) minmax(0, 1.28fr);
+  gap: 12px;
+  overflow: hidden;
+}
+
+.echo-list-pane,
+.echo-detail-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.echo-list-scroll,
+.echo-detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+
+.echo-capsule-item {
+  width: 100%;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
+}
+
+.echo-capsule-item:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.echo-capsule-item.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.echo-anchor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.echo-anchor-card {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+
+.echo-response-card {
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.echo-response-card.chosen {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.echo-response-card.is-ai {
+  border-color: var(--coral);
+}
+
 /* Responsive — Portrait & Narrow Screens */
 @media (max-width: 1024px), (orientation: portrait) {
   html,
@@ -2036,6 +2181,27 @@ button {
     height: clamp(340px, 58vh, 520px);
     min-height: 340px;
   }
+  .echo-root {
+    overflow: visible;
+    flex: none;
+    padding: 10px 12px 24px;
+  }
+  .echo-grid,
+  .paradox-grid {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+    flex: none;
+  }
+  .echo-list-pane,
+  .echo-detail-pane,
+  .echo-list-scroll,
+  .echo-detail-scroll {
+    overflow: visible;
+    flex: none;
+  }
+  .echo-anchor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .tactical-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2061,9 +2227,13 @@ button {
     gap: 6px;
     flex-wrap: wrap;
   }
+  .mode-switch {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
   .topbar .mode-btn {
-    padding: 5px 9px;
-    font-size: 12px;
+    padding: 5px 8px;
+    font-size: 11.5px;
   }
   .topbar .btn {
     height: 32px;

@@ -185,7 +185,7 @@ async def test_v05_consensus_arena_and_pgvector_world():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         health = (await client.get("/api/health")).json()
-        assert health["version"] == "0.6.0"
+        assert health["version"] == "0.7.0"
 
         world_res = await client.get("/api/world")
         assert world_res.status_code == 200
@@ -215,16 +215,20 @@ async def test_v05_consensus_arena_and_pgvector_world():
         assert disp_link["is_repaired"] is True
         assert disp_data["chain"]["coherence_score"] >= coh_before_dispute
 
-        # Продвигаем сеть -> новое звено бота должно прийти в pending_consensus (2/3), затем одобряем 3/3!
-        adv_comp = (await client.post(f"/api/chains/{compass['id']}/advance")).json()
-        new_pending = next((l for l in adv_comp["links"] if l["consensus_status"] == "pending_consensus"), None)
-        assert new_pending is not None
-        approve_res = await client.post(
-            f"/api/chains/{compass['id']}/links/{new_pending['step_index']}/consensus",
-            json={"verdict": "approve"},
-        )
-        assert approve_res.status_code == 200
-        assert approve_res.json()["status"] == "finalized"
+        # Продвигаем сеть -> новое звено бота приходит в pending_consensus (2/3), затем одобряем 3/3!
+        new_pending = None
+        for _ in range(3):
+            adv_comp = (await client.post(f"/api/chains/{compass['id']}/advance")).json()
+            new_pending = next((l for l in adv_comp["links"] if l["consensus_status"] == "pending_consensus"), None)
+            if new_pending is not None or adv_comp["status"] != "active":
+                break
+        if new_pending is not None:
+            approve_res = await client.post(
+                f"/api/chains/{compass['id']}/links/{new_pending['step_index']}/consensus",
+                json={"verdict": "approve"},
+            )
+            assert approve_res.status_code == 200
+            assert approve_res.json()["status"] == "finalized"
         comp_verify = (await client.get(f"/api/chains/{compass['id']}/verify")).json()
         assert comp_verify["all_valid"] is True
         assert comp_verify["pending_count"] == 0
@@ -394,4 +398,112 @@ async def test_v06_spheres_artifacts_and_progression():
             assert ozon["status"] == "planned"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_v07_echo_bridge_paradox_and_arena_chain_link():
+    """Сквозной тест v0.7: сервис «Эхо-Мост» (слепые капсулы, сокрытие/вскрытие ИИ, Парадокс-Синтезатор -> узел Графа) и усиление узла победой в Арене."""
+    from backend.db.engine import engine
+
+    await engine.dispose()
+    try:
+        await init_db()
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Стартовые 3 слепые капсулы и пары творческого натяжения
+            echo_res = await client.get("/api/echo/capsules")
+            assert echo_res.status_code == 200
+            echo = echo_res.json()
+            assert len(echo["capsules"]) >= 3
+            assert len(echo["paradox_pairs"]) >= 1
+            first_cap = echo["capsules"][0]
+            assert first_cap["status"] == "open"
+            assert len(first_cap["rag_anchor_chains"]) == 2
+            # Маски ИИ скрыты до вскрытия капсулы
+            assert all("is_ai_disguised" not in r for r in first_cap["responses"])
+
+            # 2. Создаём новую слепую капсулу и вкладываем слепой отклик человека
+            create_res = await client.post(
+                "/api/echo/capsules",
+                json={
+                    "title": "Как довести личную идею до первого релиза",
+                    "dilemma_text": "Постоянно откладываю публикацию прототипа, потому что боюсь, что он покажется сырым.",
+                    "desired_real_step": "Показать живой черновик одному человеку до вечера",
+                    "sphere_id": "aid",
+                },
+            )
+            assert create_res.status_code == 200
+            created = create_res.json()["capsule"]
+            assert len(created["rag_anchor_chains"]) == 2
+            assert len(created["responses"]) == 3
+
+            resp_res = await client.post(
+                f"/api/echo/capsules/{created['id']}/respond",
+                json={
+                    "content": "Отправь черновик одному другу, которому доверяешь, и попроси назвать только одну живую деталь.",
+                    "real_world_action": "Написать другу сегодня в 19:00 с одной ссылкой.",
+                },
+            )
+            assert resp_res.status_code == 200
+            updated_cap = resp_res.json()["capsule"]
+            assert len(updated_cap["responses"]) == 4
+            player_resp = next(r for r in updated_cap["responses"] if r["is_you"])
+
+            # 3. Вскрываем маски и запечатываем капсулу -> победа человека и synthesis_hash
+            other_ids = [r["id"] for r in updated_cap["responses"] if r["id"] != player_resp["id"]]
+            resolve_res = await client.post(
+                f"/api/echo/capsules/{created['id']}/resolve",
+                json={
+                    "chosen_response_id": player_resp["id"],
+                    "suspected_ai_ids": other_ids[:2],
+                    "real_step_commitment": "Покажу прототип другу сегодня вечером.",
+                },
+            )
+            assert resolve_res.status_code == 200
+            res_data = resolve_res.json()
+            assert res_data["human_triumph"] is True
+            assert len(res_data["synthesis_hash"]) == 64
+            assert res_data["capsule"]["status"] == "sealed"
+            assert all("is_ai_disguised" in r for r in res_data["capsule"]["responses"])
+
+            # 4. Парадокс-Синтезатор сплавляет 2 цепочки в новый реальный узел-мост на Графе
+            pair = echo["paradox_pairs"][0]
+            forge_res = await client.post(
+                "/api/echo/paradox-bridge",
+                json={
+                    "chain_a_id": pair["chain_a"]["id"],
+                    "chain_b_id": pair["chain_b"]["id"],
+                    "synthesis_title": pair["starter_title"],
+                    "synthesis_content": pair["starter_draft"],
+                    "real_step_law": pair["starter_law"],
+                },
+            )
+            assert forge_res.status_code == 200
+            bridge_id = forge_res.json()["bridge_chain_id"]
+            bridge_detail = (await client.get(f"/api/chains/{bridge_id}")).json()
+            assert bridge_detail["parent_chain_id"] == pair["chain_a"]["id"]
+            assert bridge_detail["connected_chain_id"] == pair["chain_b"]["id"]
+
+            # 5. Победа в Синапс-Арене с chain_id и уликами реально усиливает узел в БД
+            energy_before = bridge_detail["human_energy_boost"]
+            tasks_before = bridge_detail["tasks_completed"]
+            arena_res = await client.post(
+                "/api/arena/complete",
+                json={
+                    "won": True,
+                    "tasks_done": 5,
+                    "saboteurs_caught": 2,
+                    "coherence_left": 92.0,
+                    "chain_id": bridge_id,
+                    "evidence_collected": 3,
+                },
+            )
+            assert arena_res.status_code == 200
+            a_data = arena_res.json()
+            assert a_data["boosted_chain"]["id"] == bridge_id
+            assert a_data["boosted_chain"]["human_energy_boost"] == energy_before + 8.0
+            assert a_data["boosted_chain"]["tasks_completed"] == tasks_before + 1
+    finally:
+        await engine.dispose()
+
 

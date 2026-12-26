@@ -147,9 +147,9 @@ INTEREST_SPHERES: list[InterestSphereSpec] = [
     InterestSphereSpec(
         id="aid",
         label="Взаимопомощь",
-        tagline="Анонимный подхват задумок и дарение импульсов",
+        tagline="Слепые капсулы «Эхо-Моста», подхват задумок и синтез идей",
         formats=(),
-        coming_soon=True,
+        coming_soon=False,
     ),
 ]
 

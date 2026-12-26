@@ -1673,23 +1673,47 @@ async def record_arena_result(
     tasks_done: int,
     saboteurs_caught: int,
     coherence_left: float,
+    chain_id: str | None = None,
+    evidence_collected: int = 0,
 ) -> dict[str, Any]:
-    """Сохраняет итог партии «Синапс-Арены» в PostgreSQL и начисляет реальные награды игроку."""
+    """Сохраняет итог партии «Синапс-Арены» в PostgreSQL, начисляет награды за улики и усиливает защищаемый узел Графа."""
     player = await ensure_bootstrap_world(db)
+    evidence_imp = round(min(2.5, max(0, evidence_collected) * 0.5), 2)
+    evidence_res = round(min(12.0, max(0, evidence_collected) * 2.5), 1)
+    boosted_chain_info: dict[str, Any] | None = None
+
     if won:
-        imp = 4.0 + min(2.0, saboteurs_caught * 0.5)
-        res_gain = 15.0 + min(10.0, tasks_done * 2.0)
-        g_gain = 0.8
+        imp = round(4.0 + min(2.0, saboteurs_caught * 0.5) + evidence_imp, 2)
+        res_gain = round(15.0 + min(10.0, tasks_done * 2.0) + evidence_res, 1)
+        g_gain = round(0.8 + (0.2 if evidence_collected >= 2 else 0.0), 2)
         a_gain = 0.6
         c_gain = 0.4
         msg = f"Победа в Синапс-Арене! +{imp:.1f} ⚡, +{res_gain:.0f} ✦ Резонанса"
+        if evidence_collected > 0:
+            msg += f" (улики: +{evidence_imp:.1f} ⚡)"
+        if chain_id:
+            target = (
+                await db.execute(select(StoryChain).where(StoryChain.id == chain_id))
+            ).scalar_one_or_none()
+            if target:
+                target.coherence_score = min(100.0, round((target.coherence_score or 80.0) + 12.0, 1))
+                target.human_energy_boost = round((target.human_energy_boost or 0.0) + 8.0, 1)
+                target.tasks_completed = (target.tasks_completed or 0) + 1
+                boosted_chain_info = {
+                    "id": target.id,
+                    "title": target.title,
+                    "coherence_score": target.coherence_score,
+                    "human_energy_boost": target.human_energy_boost,
+                    "tasks_completed": target.tasks_completed,
+                }
+                msg += f" · Узел «{target.title}» усилен (+12% Целостности, +8 Энергии)!"
     else:
-        imp = 1.0
-        res_gain = 3.0
+        imp = round(1.0 + evidence_imp * 0.4, 2)
+        res_gain = round(3.0 + evidence_res * 0.4, 1)
         g_gain = 0.2
         a_gain = 0.2
         c_gain = 0.1
-        msg = f"Партия завершена. За участие: +{imp:.1f} ⚡, +{res_gain:.0f} ✦"
+        msg = f"Партия завершена. За участие и собранные улики: +{imp:.1f} ⚡, +{res_gain:.0f} ✦"
 
     player.impulse_balance = round(player.impulse_balance + imp, 2)
     player.resonance_score = round(player.resonance_score + res_gain, 2)
@@ -1700,12 +1724,14 @@ async def record_arena_result(
 
     return {
         "message": msg,
+        "boosted_chain": boosted_chain_info,
         "rewards": {
             "impulse": imp,
             "resonance": res_gain,
             "guardian": g_gain,
             "architect": a_gain,
             "catalyst": c_gain,
+            "evidence_collected": evidence_collected,
         },
         "player": {
             "impulse_balance": player.impulse_balance,
